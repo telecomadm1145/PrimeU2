@@ -20,307 +20,182 @@
 
 ## Introduction
 
-**PrimU2** is a High-Level Emulator (HLE) for the **HP Prime** graphing calculator (V1 / V2 / G1). Unlike full-system emulation, PrimU2 intercepts the firmware's System Service Calls (SVCs) and implements them directly on the host, avoiding the need to emulate low-level hardware in its entirety.
+**PrimU2** is a High-Level Emulator (HLE) for the **HP Prime** graphing calculator (V1 / V2 / G1). Rather than emulating the entire hardware platform at gate/register level, PrimU2 intercepts firmware System Service Calls (SVCs) and implements them directly on the host, while abstracting key MMIO peripherals and device I/O.
 
-Core CPU emulation is provided by [Unicorn Engine](https://github.com/unicorn-engine/unicorn). PrimU2 layers higher-level abstractions on top, including memory management, filesystem virtualization, multi-threading, LCD display, and input handling.
+Core CPU emulation is powered by [Unicorn Engine](https://github.com/unicorn-engine/unicorn). PrimU2 layers memory management, 1:1 multi-threading, interrupt & timer controllers, a virtual filesystem, LCD rendering, a remote GDB stub, and MCP-based automation on top.
 
-> **Note:** PrimU2 currently targets HP Prime firmware version **20250915** only. Other firmware versions are not officially supported.
+> **Note:** PrimU2 is currently tested only against HP Prime firmware version **20250915**. Other versions are not officially supported.
 
 ---
 
-## Features
+## Documentation
+
+| Document | Topics |
+|---|---|
+| [Architecture & Internals](docs/architecture.en.md) | System overview, virtual memory map, 1:1 threading, interrupt/timer controllers, SVC dispatch, VFS & virtual devices |
+| [Debugging & Remote GDB](docs/debugging.en.md) | Remote GDB Stub (`:2345`), ImGui debug workbench (SVC/Block/Memory/Component Tree), and FaultHandler |
+| [Remote Control, MCP & QuickTransfer](docs/remote-and-tools.en.md) | TCP CommandServer (`:4321`), `mcp_server.py` (8 MCP tools), `HpInterOp` pipe bridge, and `QuickTransfer` |
+
+---
+
+## Feature Status
 
 ### ✅ Implemented
 
 | Module | Description |
-|--------|-------------|
-| **ELF Loader** | Parses and loads ARM ELF executables (`armfir.elf`) into virtual address space |
-| **PE Loader** | Loads PE (DLL) images with section mapping, import/export table resolution, and relocations |
-| **Virtual Filesystem** | Maps firmware file operations to the host `.\prime_data` directory; supports ANSI and Unicode paths |
-| **LCD Display** | Emulates a 320×240 RGB565 LCD with a dedicated Win32 window for real-time framebuffer rendering |
-| **Multi-threading** | Each guest thread runs on its own Unicorn engine instance with shared memory mapping, driven by native `std::thread` |
-| **Sync Primitives** | Create / Wait / Release for Events, Semaphores, and Critical Sections |
-| **Memory Management** | Static mapping + 32 MB dynamic heap with adjacent free-block coalescing |
-| **SVC Service Table** | 700+ system service IDs defined; dozens of critical handlers implemented |
-| **Input Handling** | Keyboard mapping (VK → device keycodes) and touch event injection |
-| **Power Management** | Power-off and battery check emulation |
-| **System Time** | Maps host time to guest `SYSTEMTIME` structure |
-| **INI Configuration** | `GetPrivateProfileString` / `WritePrivateProfileString` |
-| **File Search** | `findfirst` / `findnext` / `findclose` with DOS-style wildcard matching |
-| **PE DLL Loading** | `LoadLibrary` / `FreeLibrary` / `GetProcAddress`, etc. |
-| **PC Connectivity Kit** | Bridges communication with the HP Connectivity Kit via Named Pipe (`HpInterOp`) |
-| **Debug Tools** | SVC call log window, memory viewer, execution block tracer (ImGui-based) |
+|---|---|
+| **ELF / OS ROM Loader** | Loads `PRIME_OS.ROM` at `0x30000000` and parses/loads ARM ELF (`armfir.elf`) or PE32 binaries |
+| **PE DLL Loader** | Supports `LoadLibraryA` / `FreeLibrary` / `GetModuleFileNameA`, section mapping, imports/exports, and relocations |
+| **Virtual Filesystem** | Maps guest drives to `.\prime_data\<Drive>`, supporting ANSI/Unicode paths and loader subfile APIs |
+| **LCD & Workbench UI** | 320×240 Win32 LCD window + SDL2/ImGui dockable workbench with mouse touch & virtual keypad |
+| **1:1 Multi-threading** | Dedicated Unicorn engine instance per guest thread sharing `MemoryManager` memory blocks |
+| **Sync Primitives** | Events, Semaphores, Critical Sections, and Message Queues |
+| **Memory Management** | Static mappings + pre-mapped dynamic heap (`0x20000000`, 256 MB region with canary cookies & coalescing) |
+| **Interrupts & Timers** | `InterruptController` dedicated ISR thread + `TimerController` S3C2416X 5-channel PWM timers (`0x51000000`) |
+| **SVC Service Table** | 700+ SVC IDs defined (`0x10000`–`0x102E5`) with core handlers for threads, FS, system, power, and device I/O |
+| **Device I/O & USB Bridge** | `DeviceIoControl` for `BAT`, `ARCH`, `FACTORY` (persisted to `frp_data.bin`), `USB`, and `USBHOST` bridged via `\\.\pipe\primu` |
+| **Remote GDB Stub** | Built-in GDB RSP server (default port `2345`) with registers, memory, breakpoints, stepping, and multi-thread inspection |
+| **Debug Workbench & Faults** | ImGui tools (SVC log, memory editor, block log, Desktop Component RTTI explorer) + Capstone crash backtraces |
+| **TCP / MCP Automation** | Built-in TCP CommandServer (`127.0.0.1:4321`) + [mcp_server.py](mcp_server.py) exposing 8 MCP tools |
+| **QuickTransfer** | Companion .NET 8 CLI (`QuickTransfer/`) supporting native HID devices and `--pipe` emulator communication |
 
-### ❌ Not Yet Implemented
+### ❌ Not Yet Implemented / Limitations
 
 | Module | Description |
-|--------|-------------|
-| **GDI Drawing API** | Graphics primitives: `DrawLine`, `FillRect`, `DrawCircle`, etc. |
-| **Interrupt Subsystem** | Timer interrupts, hardware interrupt dispatch |
-| **Battery API** | Battery type detection, accurate charge level emulation |
-| **External Debugger** | Remote GDB / GDBStub interface |
-| **Cross-platform** | Currently Windows-only (depends on Win32 API, MSVC) |
-| **USB Device** | USB OTG subsystem (system natively supports HID only) |
+|---|---|
+| **GDI Drawing API** | Graphics primitives such as `DrawLine`, `FillRect`, `DrawCircle` |
+| **Full USB OTG Stack** | Currently bridges packet transfers via IOCTLs and named pipes rather than full USB descriptor/enumeration emulation |
+| **Accurate Battery Curve** | `BAT` device returns fixed simulated battery level and ADC readings |
+| **Cross-platform Support** | Windows-only (relies on Win32 API, Winsock2, Named Pipes, and MSVC) |
 
 ---
 
-## Architecture Overview
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│                        PrimU2 Host                           │
-│  ┌──────────┐  ┌──────────────────┐  ┌────────────────────┐ │
-│  │ ELF/PE   │  │  Unicorn Engine  │  │   LCD Window       │ │
-│  │ Loader   │──│  (ARM emulation) │──│   (Win32 + ImGui)  │ │
-│  └──────────┘  └────────┬─────────┘  └────────────────────┘ │
-│                         │ SVC trap                           │
-│               ┌─────────▼──────────┐                        │
-│               │   Interrupt Hook   │                        │
-│               │  (SVC dispatcher)  │                        │
-│               └─────────┬──────────┘                        │
-│       ┌─────────────────┼─────────────────┐                 │
-│       ▼                 ▼                 ▼                 │
-│  ┌─────────┐    ┌──────────────┐   ┌───────────┐           │
-│  │  Thread  │    │  Filesystem  │   │  System   │           │
-│  │  Manager │    │  (VFS)       │   │  Services │           │
-│  └─────────┘    └──────────────┘   └───────────┘           │
-│       │                 │                 │                  │
-│       ▼                 ▼                 ▼                  │
-│  ┌─────────┐    ┌──────────────┐   ┌───────────┐           │
-│  │  Sync   │    │  Host FS     │   │  Memory   │           │
-│  │Primitive│    │ (prime_data) │   │  Manager  │           │
-│  └─────────┘    └──────────────┘   └───────────┘           │
-└──────────────────────────────────────────────────────────────┘
-```
-
-### Core Modules
-
-| File | Responsibility |
-|------|----------------|
-| `PrimU.cpp` | Entry point — loads ELF, initializes the Executor, and starts execution |
-| `executor.cpp/h` | Core executor (singleton) managing the Unicorn instance, interrupt hooks, and the execution loop |
-| `executable.cpp/h` | ELF executable loading and parsing |
-| `PELoader.cpp/h` | PE image loading, section mapping, and import resolution |
-| `MemoryManager.cpp/h` | Virtual memory management: static mappings + dynamic heap allocation |
-| `Thread.cpp/h` | Guest thread abstraction — one Unicorn instance per thread |
-| `ThreadHandler.cpp/h` | Thread lifecycle management (StateManager) |
-| `SyncPrimitives.h` | Abstract sync primitive interfaces (IEvent, ISemaphore, ICriticalSection) |
-| `Win32SyncPrimitives.h` | Concrete Win32-based sync primitive implementations |
-| `Services.cpp` | SVC service registry mapping SVC IDs to handler functions |
-| `svc_filesystem.cpp` | File I/O, directory operations, INI, and file search handlers |
-| `svc_system.cpp` | LCD, memory allocation, system time, power, event input, program management handlers |
-| `svc_thread.cpp` | Thread creation / scheduling and sync primitive handlers |
-| `svc_common.cpp/h` | VMPath path mapping and VFileSystem shared infrastructure |
-| `LCD.cpp/h` | LCD framebuffer emulation, Win32 window creation, and rendering |
-| `HpInterOp.cpp` | PC Connectivity Kit bridge — communicates with the HP Connectivity Kit via Named Pipe |
-| `interrupts.h` | 700+ system service ID enum definitions |
-| `ui.h` | Keycode definitions, event structures, and the input system |
-| `Marshal.h` | SVC argument extraction and type-safe AutoBind templates |
-
----
-
-## Dependencies
-
-| Library | Purpose | Included |
-|---------|---------|----------|
-| [Unicorn Engine](https://github.com/unicorn-engine/unicorn) | ARM CPU emulation | Pre-built binaries |
-| [Capstone](https://github.com/capstone-engine/capstone) | Disassembly engine (for debug traces) | Pre-built binaries |
-| [ELFIO](https://github.com/serge1/ELFIO) | ELF file parsing | Header-only |
-| [Dear ImGui](https://github.com/ocornut/imgui) | Debug GUI (SVC log, memory viewer, etc.) | Full source |
-| [SDL2](https://www.libsdl.org/) | ImGui backend rendering | Full source |
-
-> All dependencies are bundled in the `dependencies/`, `include/`, and `lib/` directories. No additional downloads required.
-
----
-
-## Building
+## Dependencies & Building
 
 ### Requirements
 
 - **OS:** Windows 10 / 11 (x64)
-- **Compiler:** Visual Studio 2022 or later
-- **Platform:** x64 (recommended) or x86
+- **IDE / Compiler:** Visual Studio 2022 or later (`v143` toolset, C++23 `/std:c++23`)
+- **Optional (for QuickTransfer):** .NET 8.0 SDK
 
-### Steps
+### Third-Party Dependencies
+
+| Library | Purpose | Bundling |
+|---|---|---|
+| [Unicorn Engine](https://github.com/unicorn-engine/unicorn) | ARM CPU emulation | Pre-built binaries (`include/unicorn`, `lib/`) |
+| [Capstone](https://github.com/capstone-engine/capstone) | Disassembly engine (crash traces) | Pre-built binaries (`include/capstone`, `lib/`) |
+| [ELFIO](https://github.com/serge1/ELFIO) | ELF file parsing | Header-only (`include/elfio`) |
+| [Dear ImGui](https://github.com/ocornut/imgui) | Debug UI & hex memory editor | Source included directly in `PrimU/` |
+| [SDL2](https://www.libsdl.org/) | ImGui rendering backend | Managed via NuGet (`PrimU/packages.config`, `2.32.8`) |
+
+### Build Steps
 
 1. Clone the repository:
    ```bash
    git clone https://github.com/telecomadm1145/PrimeU2.git
    cd PrimeU2
    ```
-
 2. Open `PrimU.sln` in Visual Studio.
-
-3. Select `Release | x64` configuration.
-
-4. Build the solution (`Ctrl+Shift+B`).
+3. Ensure **NuGet Package Restore** is enabled so `sdl2.nuget` is downloaded automatically.
+4. Select `Release | x64` and build the solution (`Ctrl+Shift+B`). The post-build event copies `lib/*.dll` to the output directory.
 
 ---
 
 ## Running
 
-### 1. Prepare the Firmware
+### 1. Prepare Firmware Files
 
-You need to extract "Disk A" from the **20250915** firmware update for the HP Prime calculator.
+Extract **Disk A** and **PRIME_OS.ROM** from the HP Prime **20250915** firmware update (see the [HP Prime Firmware Files Wiki](https://tiplanet.org/hpwiki/index.php?title=HP_Prime/Firmware_files)):
 
-> **Disk A** is contained inside the firmware update file: the `APPDISK.DAT` file contains a FAT-16 filesystem starting at an 8 KB offset. Mount the filesystem or extract it with a suitable tool (e.g. 7z) to obtain "Disk A".
->
-> See the HP Prime firmware wiki for more details:
-> [https://tiplanet.org/hpwiki/index.php?title=HP\_Prime/Firmware\_files](https://tiplanet.org/hpwiki/index.php?title=HP_Prime/Firmware_files)
-
-### 2. Place the Files
-
-Extract the Disk A contents into the `.\prime_data\A` directory:
+- `APPDISK.DAT` contains a FAT-16 filesystem starting at an 8 KB offset; extract it using 7-Zip or a similar tool to obtain Disk A.
+- Place the following files in the working directory (where `PrimU.exe` is run):
 
 ```
-PrimU2/
+<Working Directory>/
 ├── PrimU.exe
-├── prime_data/
-│   └── A/
-│       └── programs/
-│           └── misc/
-│               └── armfir.elf    ← Main firmware binary
-│           └── ...
-│       └── ...
-└── ...
+├── PRIME_OS.ROM                    ← OS ROM loaded at 0x30000000
+├── syscalls_sdk.json               ← SVC ID ↔ name map (from PrimU/)
+├── Prime_compact.bmp               ← (Optional) calculator skin for the ImGui keypad
+├── unicorn.dll / capstone.dll / libwinpthread-1.dll / libgcc_s_seh-1.dll / SDL2.dll
+└── prime_data/
+    └── A/
+        └── programs/
+            └── misc/
+                └── armfir.elf      ← Main firmware binary
 ```
 
-### 3. Launch
+### 2. Launch
 
 ```bash
 PrimU.exe
 ```
 
-The program will automatically load `prime_data\A\programs\misc\armfir.elf` and begin execution. If everything is set up correctly, an LCD window will appear showing the calculator display.
+PrimU2 loads `syscalls_sdk.json`, `PRIME_OS.ROM`, and `prime_data\A\programs\misc\armfir.elf`. When the GDB stub is enabled (default), Thread 0 waits on `0.0.0.0:2345` for a debugger connection; once resumed, the LCD window and ImGui workbench appear.
 
-### Keyboard Mapping
+> To launch without waiting for a GDB client, comment out `#define ENABLE_GDB_STUB` in [PrimU/executor.cpp](PrimU/executor.cpp) and rebuild.
 
-The emulator maps PC keyboard keys to HP Prime physical buttons:
+### 3. Keyboard Mapping
 
-| PC Key | HP Prime Function |
-|--------|-------------------|
-| `Esc` | ESC |
-| `↑ ↓ ← →` | Arrow keys |
-| `Enter` | ENTER |
-| `Backspace` | DEL |
-| `0-9` | Numeric keys |
-| `F1-F5` | Soft keys F1-F5 |
-| `M` | APPS |
-| `B` | HOME |
-| `K` | PLOT |
-| `L` | NUM |
-| `Z` | VIEW |
-| `C` | CAS |
-| `V` | ALPHA |
+The Win32 LCD window maps PC keys to HP Prime buttons (defined in [PrimU/LCD.cpp](PrimU/LCD.cpp)):
 
-The LCD window also supports direct mouse touch interaction and a virtual button panel.
-
----
-
-## Debug Features
-
-PrimU2 includes a built-in ImGui-based debugging toolkit:
-
-- **SVC Call Log:** Real-time recording of all system service calls, including call ID, arguments, and return values
-- **Memory Viewer:** Inspect virtual address space using `imgui_memory_editor`
-- **Execution Block Tracer:** Records basic block execution history
-- **Stack Trace:** Generates call stack information on exceptions using the Capstone disassembly engine
-
----
-
-## MCP Server & Remote Control
-
-The emulator now natively integrates a TCP remote control module and a standard **Model Context Protocol (MCP)** server, enabling automated control by AI coding assistants or external applications.
-
-### 1. Emulator TCP Command Server
-When the emulator starts, a background thread opens a TCP listener on **`127.0.0.1:4321`**. It processes string commands terminated with `\n`:
-* `key <keycode> <action>`: Inject a physical key event (e.g. `key 0x59 press`, where `action` can be `press`, `down`, or `up`).
-* `touch <x> <y> <action>`: Simulate a screen touch event (320x240 coordinates, where `action` can be `down`, `move`, or `up`).
-* `screenshot`: Capture the LCD framebuffer, returning a BGRX binary stream prefixed with a 4-byte big-endian size header.
-* `state`: Query the current simulator connection status.
-
-### 2. Python MCP Bridge Server
-Located at the root of the workspace, **[mcp_server.py](file:///c:/Users/Administrator/Downloads/PrimeU-master/mcp_server.py)** implements the standard stdio JSON-RPC protocol. It exposes the following tools to the AI assistant:
-* **`press_button`**: Press a single physical key. Supports key name aliases (case-insensitive, e.g. `Apps`, `Home`, `Enter`, `Esc`, digits, math operators, etc.).
-* **`press_button_batch`** (Batch Typing): Takes an array of keys (e.g., `["1", "+", "2", "enter"]`) and presses them in sequence with an optional delay (`delay_ms`, default 100ms) to prevent key queue overflow.
-* **`get_buttons`**: Retrieve all valid physical calculator buttons and their descriptions.
-* **`touch_screen`**: Tap or drag on the LCD touchscreen.
-* **`get_screen`**: Grab the calculator display, returning it as a Base64-encoded PNG and saving a copy locally as `screenshot.png`.
-* **`get_state`**: Query the emulator running state.
-
-### 3. Registering in AI Clients
-To use the MCP server in IDE plugins, Claude Desktop, or other AI agents, register it in the configuration file (e.g., `.gemini/settings.json` or `claude_desktop_config.json`):
-
-```json
-"mcpServers": {
-  "primeu": {
-    "command": "python",
-    "args": [
-      "C:\\path\\to\\PrimeU-master\\mcp_server.py"
-    ]
-  }
-}
-```
-
-Once reloaded, the AI can programmatically interact with the simulator (e.g., perform calculations, verify display output, etc.).
+| PC Key | HP Prime Button | PC Key | HP Prime Button |
+|---|---|---|---|
+| `Esc` | ESC | `Q / W / E / R / T` | Vars / Toolbox / Math / a b/c / x^y |
+| `↑ ↓ ← →` | Arrow keys | `Y / U / I / O / P` | SIN / COS / TAN / LN / LOG |
+| `Enter` | ENTER | `A / S / D / F / G` | x^2 / +/- / () / EEX / ON |
+| `Backspace` | DEL | `H / J / K / L` | Symb / Menu / Plot / Num |
+| `Space` / `Shift` | Space / Shift | `Z / X / C / V` | View / xtθn / CAS / Alpha |
+| `0–9` (incl. Numpad) | Digits `0–9` | `B / N / M` | Home / Help / Apps |
+| `,` `/` `*` `.` `-` `=` | `,` `/` `*` `.` `+` `-` | Mouse | Direct touch on LCD or ImGui virtual keypad |
 
 ---
 
 ## Project Structure
 
 ```
-PrimeU-master/
-├── PrimU.sln                    # Visual Studio solution
-├── PrimU/                       # Main project directory
-│   ├── PrimU.cpp                # Entry point
-│   ├── executor.cpp/h           # Core executor
-│   ├── executable.cpp/h         # ELF loader
-│   ├── PELoader.cpp/h           # PE loader
-│   ├── MemoryManager.cpp/h      # Memory management
-│   ├── Thread.cpp/h             # Thread abstraction
-│   ├── ThreadHandler.cpp/h      # Thread manager
-│   ├── SyncPrimitives.h         # Sync primitive interfaces
-│   ├── Win32SyncPrimitives.h    # Win32 sync implementation
-│   ├── LCD.cpp/h                # LCD display
-│   ├── Services.cpp/h           # Service registry
-│   ├── svc_filesystem.cpp       # Filesystem handlers
-│   ├── svc_system.cpp           # System service handlers
-│   ├── svc_thread.cpp           # Thread service handlers
-│   ├── svc_common.cpp/h         # Shared infrastructure
-│   ├── HpInterOp.cpp            # PC Connectivity Kit bridge
-│   ├── interrupts.h             # SVC ID definitions
-│   ├── ui.h                     # Keycodes and event definitions
-│   ├── Marshal.h                # Argument extraction templates
-│   ├── handlers.h               # Handler declarations
-│   └── syscalls_sdk.json        # SVC ID ↔ name mapping (reference)
-├── dependencies/                # Third-party dependencies
-│   ├── imgui/                   # Dear ImGui source
-│   └── sdl/                     # SDL2 source
-├── include/                     # Headers
-│   ├── unicorn/                 # Unicorn Engine headers
-│   ├── elfio/                   # ELFIO headers
-│   └── capstone/                # Capstone headers
-├── lib/                         # Pre-built libraries
-│   ├── unicorn.dll/lib/a
-│   └── capstone.dll/lib
-└── LICENSE                      # GPL v2
+PrimeU2/
+├── PrimU.sln                        # Visual Studio solution
+├── mcp_server.py                    # Python MCP bridge server (connects to 127.0.0.1:4321)
+├── event_handler.h                  # Reverse-engineering reference header
+├── docs/                            # Detailed technical documentation
+│   ├── architecture.md / .en.md     # Architecture, memory map, threading, INTC/timers, VFS
+│   ├── debugging.md / .en.md        # GDB Stub, ImGui workbench, FaultHandler
+│   └── remote-and-tools.md / .en.md # TCP CommandServer, MCP, HpInterOp, QuickTransfer
+├── PrimU/                           # Main C++ emulator project
+│   ├── PrimU.cpp                    # Entry point
+│   ├── executor.cpp/h               # Core executor (memory init, GDB/INTC/TCP startup)
+│   ├── executable.cpp/h             # ELF / PRIME_OS.ROM / PE32 loader
+│   ├── PELoader.cpp/h               # PE DLL loader & import/export resolution
+│   ├── MemoryManager.cpp/h          # Virtual memory manager (static + dynamic heap)
+│   ├── MemoryBlock.cpp/h, MemoryChunk.cpp/h
+│   ├── Thread.cpp/h                 # 1:1 Guest thread abstraction (per-thread Unicorn engine)
+│   ├── ThreadHandler.cpp/h          # Thread lifecycle manager
+│   ├── SyncPrimitives.h, Win32SyncPrimitives.cpp/h
+│   ├── InterruptController.cpp/h    # S3C2440-style INTC & dedicated ISR thread
+│   ├── TimerController.cpp/h        # S3C2416X 5-channel PWM timer (0x51000000)
+│   ├── SvcDispatcher.cpp/h          # UC_HOOK_INTR SVC dispatcher
+│   ├── Services.cpp/h, handlers.h, Marshal.h, interrupts.h
+│   ├── svc_common.cpp/h             # VMPath & VFileSystem infrastructure
+│   ├── svc_filesystem.cpp           # File I/O, directories, INI, wildcard search
+│   ├── svc_system.cpp               # LCD, heap, time, power, INTC, input, DeviceIoControl
+│   ├── svc_thread.cpp               # Threading & sync primitive handlers
+│   ├── FaultHandler.cpp/h           # Memory fault hook & Capstone stack trace
+│   ├── GdbStub.cpp/h                # Remote GDB RSP server (port 2345)
+│   ├── CommandServer.cpp/h          # TCP remote command server (port 4321)
+│   ├── HpInterOp.cpp                # Named Pipe (\\.\pipe\primu) USB bridge
+│   ├── LCD.cpp/h                    # Win32 LCD window & SDL2/ImGui debug UI
+│   ├── PrimeObj.h                   # CComponent / RTTI inspection (Desktop explorer)
+│   ├── svclogwin.h, log.h, logbuf.h, dbgout.cpp, vprintf.cpp/h
+│   ├── imgui*.cpp/h, imconfig.h, imstb_*.h, imgui_memory_editor.h
+│   ├── packages.config              # SDL2 NuGet configuration
+│   └── syscalls_sdk.json            # SVC ID ↔ name mapping
+├── QuickTransfer/                   # .NET 8 USB (HID / Named Pipe) transfer & debug CLI
+│   ├── QuickTransfer.csproj
+│   └── Program.cs
+├── include/                         # unicorn / elfio / capstone headers
+├── lib/                             # Pre-built unicorn / capstone libs & runtime DLLs
+└── LICENSE                          # GPL v2
 ```
-
----
-
-## How It Works
-
-1. **Loading:** The `Executable` class parses the ARM ELF file (`armfir.elf`) and maps its segments into Unicorn's virtual address space.
-
-2. **Initialization:** The `Executor` creates the main Unicorn instance, allocates stack and dynamic heap memory, and registers interrupt hooks.
-
-3. **Execution:** When guest code executes an `SVC` instruction, Unicorn fires the interrupt callback. The `interrupt_hook` dispatches to the appropriate handler function based on the SVC number.
-
-4. **Service Dispatch:** 700+ SVC service IDs (`0x10000` – `0x102E5`) define the full set of OS APIs covering file I/O, memory allocation, thread management, LCD control, and more.
-
-5. **Multi-threading:** Each guest thread runs on a separate Unicorn engine instance via `std::thread`, sharing physical memory through the `MemoryManager`'s shared memory mappings.
-
-6. **Display:** The LCD handler renders guest framebuffer contents in a Win32 window, with keyboard and touch input fed back into the guest event queue.
 
 ---
 
@@ -328,7 +203,7 @@ PrimeU-master/
 
 - [PrimeU](https://github.com/opcod3/PrimeU) — Original PrimeU project
 - [qemuPrime](https://github.com/Gigi1237/qemuPrime) — QEMU-based HP Prime emulation
-- [ripem](https://github.com/boricj/ripem) — HP Prime system replacement(not maintained)
+- [ripem](https://github.com/boricj/ripem) — HP Prime system replacement (unmaintained)
 - [Linux-For-HPPrime-V2](https://github.com/Repeerc/Linux-For-HPPrime-V2) — Linux on HP Prime V2
 - [prinux (G2)](https://github.com/zephray/prinux) — Linux on HP Prime G2
 - [Project-Muteki](https://github.com/Project-Muteki) — Besta/Muteki platform reverse engineering and development
@@ -337,6 +212,4 @@ PrimeU-master/
 
 ## License
 
-This project is released under the **GNU General Public License v2 (GPL-2.0)**.
-
-See the [LICENSE](LICENSE) file for details.
+This project is released under the **GNU General Public License v2 (GPL-2.0)**. See [LICENSE](LICENSE) for details.
