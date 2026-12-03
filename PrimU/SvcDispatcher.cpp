@@ -32,7 +32,12 @@ static void svc_hook(uc_engine* uc, uint64_t address, uint32_t size,
 	int currentThreadId = cur_thread ? cur_thread->GetId() : -1;
 	g_svcCallLog.push(SVCCallRecord{ SVC, currentThreadId, args2,
 									std::chrono::steady_clock::now() });
-	if (SVC < SDKLIB_FirstService || SVC > SDKLIB_LastService) {
+	SyscallFn f = nullptr;
+	if (SVC >= SDKLIB_FirstService && SVC <= SDKLIB_LastService) {
+		f = service_table.at(SVC - SDKLIB_FirstService);
+	} else if (SVC >= KRNLLIB_FirstService && SVC <= KRNLLIB_LastService) {
+		f = krnl_service_table.at(SVC - KRNLLIB_FirstService);
+	} else {
 		printf("Unknown SVC: %x at PC: %08X\n", SVC, pc - 4);
 		sp += 8;
 		uint32_t empty = 0;
@@ -41,10 +46,10 @@ static void svc_hook(uc_engine* uc, uint64_t address, uint32_t size,
 		uc_reg_write(uc, UC_ARM_REG_PC, &lr);
 		return;
 	}
-	auto f = service_table.at(SVC - SDKLIB_FirstService);
 	uint32_t return_value = f ? f(&args2) : 0;
 	if (!f) {
-		printf("Unimplemented SVC: %x(%s) at PC: %08X\n", SVC, SVCNameRegistry::Instance().Lookup(SVC), lr - 4);
+		const char* name = SVCNameRegistry::Instance().Lookup(SVC);
+		printf("Unimplemented SVC: %x(%s) at PC: %08X\n", SVC, name ? name : "unknown", lr - 4);
 	}
 	sp += 8;
 

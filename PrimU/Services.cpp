@@ -8,6 +8,8 @@
 
 #define REGISTER_HANDLER(id, s, n, h)                                          \
   service_table.at(id - SDKLIB_FirstService) = h
+#define REGISTER_KRNL(id, s, n, h)                                             \
+  krnl_service_table.at((id) - KRNLLIB_FirstService) = (h)
 
 namespace {
 struct Reg {
@@ -84,22 +86,28 @@ public:
                      "OSGetLastError", OSGetLastError);
 
     // ── 中断 / 电源 / 电池 ──
-    REGISTER_HANDLER(SDKLIB_InterruptInitialize, HANDLE_NAMEONLY,
+    REGISTER_HANDLER(SDKLIB_InterruptInitialize, HANDLE_IMPLEMENTED,
                      "InterruptInitialize", InterruptInitialize);
-    REGISTER_HANDLER(SDKLIB_InterruptMask, HANDLE_NAMEONLY, "InterruptMask",
+    REGISTER_HANDLER(SDKLIB_InterruptMask, HANDLE_IMPLEMENTED, "InterruptMask",
                      InterruptMask);
-    REGISTER_HANDLER(SDKLIB_InterruptDisable, HANDLE_NAMEONLY,
+    REGISTER_HANDLER(SDKLIB_InterruptDisable, HANDLE_IMPLEMENTED,
                      "InterruptDisable", InterruptDisable);
-    REGISTER_HANDLER(SDKLIB_InterruptDone, HANDLE_NAMEONLY, "InterruptDone",
+    REGISTER_HANDLER(SDKLIB_InterruptDone, HANDLE_IMPLEMENTED, "InterruptDone",
                      InterruptDone);
-    REGISTER_HANDLER(SDKLIB_SysPowerOff, HANDLE_NAMEONLY, "SysPowerOff",
+    REGISTER_HANDLER(SDKLIB_InterruptSetMode, HANDLE_IMPLEMENTED,
+                     "InterruptSetMode", InterruptSetMode);
+    REGISTER_HANDLER(SDKLIB_SysPowerOff, HANDLE_IMPLEMENTED, "SysPowerOff",
                      SysPowerOff);
     REGISTER_HANDLER(SDKLIB_SetAutoPowerOff, HANDLE_IMPLEMENTED,
                      "SetAutoPowerOff", SetAutoPowerOff);
+    REGISTER_HANDLER(SDKLIB_SetSysKeyState, HANDLE_IMPLEMENTED,
+                     "SetSysKeyState", SetSysKeyState);
+    REGISTER_HANDLER(SDKLIB_GetSysKeyState, HANDLE_IMPLEMENTED,
+                     "GetSysKeyState", GetSysKeyState);
     REGISTER_HANDLER(SDKLIB_GetBatteryType, HANDLE_IMPLEMENTED,
                      "GetBatteryType", GetBatteryType);
-    REGISTER_HANDLER(SDKLIB_BatteryLowCheck, HANDLE_NAMEONLY, "BatteryLowCheck",
-                     BatteryLowCheck);
+    REGISTER_HANDLER(SDKLIB_BatteryLowCheck, HANDLE_IMPLEMENTED,
+                     "BatteryLowCheck", BatteryLowCheck);
 
     // ── LCD / 显示 / GDI ──
     REGISTER_HANDLER(SDKLIB_GetLCDContrast, HANDLE_IMPLEMENTED,
@@ -190,6 +198,93 @@ public:
                      SizeofImage);
     REGISTER_HANDLER(SDKLIB_FreeImage, HANDLE_IMPLEMENTED, "FreeImage",
                      FreeImage);
+    REGISTER_HANDLER(SDKLIB_CreateVirtualLCD, HANDLE_IMPLEMENTED,
+                     "CreateVirtualLCD", CreateVirtualLCD);
+    REGISTER_HANDLER(SDKLIB_DeleteVirtualLCD, HANDLE_IMPLEMENTED,
+                     "DeleteVirtualLCD", DeleteVirtualLCD);
+    REGISTER_HANDLER(SDKLIB_SetToRealLCD, HANDLE_IMPLEMENTED, "SetToRealLCD",
+                     SetToRealLCD);
+    REGISTER_HANDLER(SDKLIB_SetToVirtualLCD, HANDLE_IMPLEMENTED,
+                     "SetToVirtualLCD", SetToVirtualLCD);
+    REGISTER_HANDLER(SDKLIB_CreateCompatibleLCD, HANDLE_IMPLEMENTED,
+                     "CreateCompatibleLCD", CreateCompatibleLCD);
+    REGISTER_HANDLER(SDKLIB_DeleteLCD, HANDLE_IMPLEMENTED, "DeleteLCD",
+                     DeleteLCD);
+    REGISTER_HANDLER(SDKLIB_SelectLCDObject, HANDLE_IMPLEMENTED,
+                     "SelectLCDObject", SelectLCDObject);
+    REGISTER_HANDLER(SDKLIB_DeleteLCDObject, HANDLE_IMPLEMENTED,
+                     "DeleteLCDObject", DeleteLCDObject);
+    REGISTER_HANDLER(SDKLIB_SetDCObject, HANDLE_IMPLEMENTED, "SetDCObject",
+                     SetDCObject);
+    REGISTER_HANDLER(SDKLIB_SetCurrentVideoDevice, HANDLE_IMPLEMENTED,
+                     "SetCurrentVideoDevice", SetCurrentVideoDevice);
+    REGISTER_HANDLER(SDKLIB_SetSupportDoubleLCD, HANDLE_IMPLEMENTED,
+                     "SetSupportDoubleLCD", SetSupportDoubleLCD);
+    REGISTER_HANDLER(SDKLIB__BitBlt, HANDLE_IMPLEMENTED, "_BitBlt", _BitBlt);
+    REGISTER_HANDLER(SDKLIB_GetImageSizeExt, HANDLE_IMPLEMENTED,
+                     "GetImageSizeExt", GetImageSizeExt);
+    REGISTER_HANDLER(SDKLIB_InverseSetAreaArc, HANDLE_IMPLEMENTED,
+                     "InverseSetAreaArc", InverseSetAreaArc);
+    REGISTER_HANDLER(SDKLIB_InverseSetAreaColor, HANDLE_IMPLEMENTED,
+                     "InverseSetAreaColor", InverseSetAreaColor);
+    REGISTER_HANDLER(SDKLIB_InverseSetAreaArcColor, HANDLE_IMPLEMENTED,
+                     "InverseSetAreaArcColor", InverseSetAreaArcColor);
+    REGISTER_HANDLER(SDKLIB_GetCharWidth, HANDLE_IMPLEMENTED, "GetCharWidth",
+                     GetCharWidth);
+    REGISTER_HANDLER(SDKLIB_GetFontHeight, HANDLE_IMPLEMENTED, "GetFontHeight",
+                     GetFontHeight);
+    REGISTER_HANDLER(SDKLIB_GetFontType, HANDLE_IMPLEMENTED, "GetFontType",
+                     GetFontType);
+    REGISTER_HANDLER(SDKLIB_SetFontType, HANDLE_IMPLEMENTED, "SetFontType",
+                     SetFontType);
+    REGISTER_HANDLER(SDKLIB_SetFont, HANDLE_IMPLEMENTED, "SetFont", SetFont);
+    REGISTER_HANDLER(SDKLIB_GetFont, HANDLE_IMPLEMENTED, "GetFont", GetFont);
+    REGISTER_HANDLER(SDKLIB_GetFontWidth, HANDLE_IMPLEMENTED, "GetFontWidth",
+                     GetFontWidth);
+    REGISTER_HANDLER(SDKLIB_SetFontStyle, HANDLE_IMPLEMENTED, "SetFontStyle",
+                     SetFontStyle);
+    REGISTER_HANDLER(SDKLIB_GetStringLength, HANDLE_IMPLEMENTED,
+                     "GetStringLength", GetStringLength);
+    REGISTER_HANDLER(SDKLIB_GetStringLengthEx, HANDLE_IMPLEMENTED,
+                     "GetStringLengthEx", GetStringLengthEx);
+    REGISTER_HANDLER(SDKLIB_WriteChar, HANDLE_IMPLEMENTED, "WriteChar",
+                     WriteChar);
+    REGISTER_HANDLER(SDKLIB_WriteString, HANDLE_IMPLEMENTED, "WriteString",
+                     WriteString);
+    REGISTER_HANDLER(SDKLIB_WriteAlignString, HANDLE_IMPLEMENTED,
+                     "WriteAlignString", WriteAlignString);
+    REGISTER_HANDLER(SDKLIB_WriteStringInWindow, HANDLE_IMPLEMENTED,
+                     "WriteStringInWindow", WriteStringInWindow);
+    REGISTER_HANDLER(SDKLIB_WriteStringInWindowEx, HANDLE_IMPLEMENTED,
+                     "WriteStringInWindowEx", WriteStringInWindowEx);
+    REGISTER_HANDLER(SDKLIB_Printf, HANDLE_IMPLEMENTED, "Printf", Printf);
+    REGISTER_HANDLER(SDKLIB_PrintfXY, HANDLE_IMPLEMENTED, "PrintfXY", PrintfXY);
+    REGISTER_HANDLER(SDKLIB_SetCursorSize, HANDLE_IMPLEMENTED, "SetCursorSize",
+                     SetCursorSize);
+    REGISTER_HANDLER(SDKLIB_GetCursorSize, HANDLE_IMPLEMENTED, "GetCursorSize",
+                     GetCursorSize);
+    REGISTER_HANDLER(SDKLIB_SetCursorPosition, HANDLE_IMPLEMENTED,
+                     "SetCursorPosition", SetCursorPosition);
+    REGISTER_HANDLER(SDKLIB_GetCursorPosition, HANDLE_IMPLEMENTED,
+                     "GetCursorPosition", GetCursorPosition);
+    REGISTER_HANDLER(SDKLIB_SetCursorType, HANDLE_IMPLEMENTED, "SetCursorType",
+                     SetCursorType);
+    REGISTER_HANDLER(SDKLIB_GetCursorType, HANDLE_IMPLEMENTED, "GetCursorType",
+                     GetCursorType);
+    REGISTER_HANDLER(SDKLIB_CursorLock, HANDLE_IMPLEMENTED, "CursorLock",
+                     CursorLock);
+    REGISTER_HANDLER(SDKLIB_CursorUnlock, HANDLE_IMPLEMENTED, "CursorUnlock",
+                     CursorUnlock);
+    REGISTER_HANDLER(SDKLIB_ShowGraphic, HANDLE_IMPLEMENTED, "ShowGraphic",
+                     ShowGraphic);
+    REGISTER_HANDLER(SDKLIB_SizeofGraphic, HANDLE_IMPLEMENTED, "SizeofGraphic",
+                     SizeofGraphic);
+    REGISTER_HANDLER(SDKLIB_InitGraphic, HANDLE_IMPLEMENTED, "InitGraphic",
+                     InitGraphic);
+    REGISTER_HANDLER(SDKLIB_CreateIcon, HANDLE_IMPLEMENTED, "CreateIcon",
+                     CreateIcon);
+    REGISTER_HANDLER(SDKLIB_GetIndexIconOffset, HANDLE_IMPLEMENTED,
+                     "GetIndexIconOffset", GetIndexIconOffset);
 
     // ── 内存分配 ──
     REGISTER_HANDLER(SDKLIB_lmalloc, HANDLE_IMPLEMENTED, "lmalloc", lmalloc);
@@ -199,6 +294,16 @@ public:
 
     // ── 事件输入 ──
     REGISTER_HANDLER(SDKLIB_GetEvent, HANDLE_IMPLEMENTED, "GetEvent", GetEvent);
+    REGISTER_HANDLER(SDKLIB_GetPenEvent, HANDLE_IMPLEMENTED, "GetPenEvent",
+                     GetPenEvent);
+    REGISTER_HANDLER(SDKLIB_CheckPenEvent, HANDLE_IMPLEMENTED, "CheckPenEvent",
+                     CheckPenEvent);
+    REGISTER_HANDLER(SDKLIB_ClearPenEvent, HANDLE_IMPLEMENTED, "ClearPenEvent",
+                     ClearPenEvent);
+    REGISTER_HANDLER(SDKLIB_PutSystemEvent, HANDLE_IMPLEMENTED,
+                     "PutSystemEvent", PutSystemEvent);
+    REGISTER_HANDLER(SDKLIB_GetPendEvent, HANDLE_IMPLEMENTED, "GetPendEvent",
+                     GetPendEvent);
     REGISTER_HANDLER(SDKLIB_SetEventType, HANDLE_IMPLEMENTED, "SetEventType",
                      SetEventType);
     REGISTER_HANDLER(SDKLIB_GetEventType, HANDLE_IMPLEMENTED, "GetEventType",
@@ -206,23 +311,50 @@ public:
     REGISTER_HANDLER(SDKLIB_PutEvent, HANDLE_IMPLEMENTED, "PutEvent", PutEvent);
     REGISTER_HANDLER(SDKLIB_PutEventExt, HANDLE_IMPLEMENTED, "PutEventExt",
                      PutEventExt);
+    REGISTER_HANDLER(SDKLIB_TestPendEvent, HANDLE_IMPLEMENTED, "TestPendEvent",
+                     TestPendEvent);
+    REGISTER_HANDLER(SDKLIB_ClearPendEvent, HANDLE_IMPLEMENTED,
+                     "ClearPendEvent", ClearPendEvent);
+    REGISTER_HANDLER(SDKLIB_ClearPenState, HANDLE_IMPLEMENTED, "ClearPenState",
+                     ClearPenState);
     REGISTER_HANDLER(SDKLIB_ClearEvent, HANDLE_IMPLEMENTED, "ClearEvent",
                      ClearEvent);
     REGISTER_HANDLER(SDKLIB_ClearAllEvents, HANDLE_IMPLEMENTED,
                      "ClearAllEvents", ClearAllEvents);
     REGISTER_HANDLER(SDKLIB_TestKeyEvent, HANDLE_IMPLEMENTED, "TestKeyEvent",
                      TestKeyEvent);
-    REGISTER_HANDLER(SDKLIB_SetSystemVariable, HANDLE_NAMEONLY,
+    REGISTER_HANDLER(SDKLIB_CompSecretkey, HANDLE_IMPLEMENTED, "CompSecretkey",
+                     CompSecretkey);
+    REGISTER_HANDLER(SDKLIB_ClearSecretkey, HANDLE_IMPLEMENTED,
+                     "ClearSecretkey", ClearSecretkey);
+    REGISTER_HANDLER(SDKLIB_PenDelay, HANDLE_IMPLEMENTED, "PenDelay", PenDelay);
+    REGISTER_HANDLER(SDKLIB_SetSystemVariable, HANDLE_IMPLEMENTED,
                      "SetSystemVariable", SetSystemVariable);
 
     // ── 系统 / 时间 / ID / 字体 / 语言 / 剪贴板 / 编码 ──
     REGISTER_HANDLER(SDKLIB_Delay, HANDLE_IMPLEMENTED, "Delay", Delay);
+    REGISTER_HANDLER(SDKLIB_LockSystem, HANDLE_IMPLEMENTED, "LockSystem",
+                     LockSystem);
+    REGISTER_HANDLER(SDKLIB_UnlockSystem, HANDLE_IMPLEMENTED, "UnlockSystem",
+                     UnlockSystem);
+    REGISTER_HANDLER(SDKLIB_SetShiftState, HANDLE_IMPLEMENTED, "SetShiftState",
+                     SetShiftState);
+    REGISTER_HANDLER(SDKLIB_SetCapsState, HANDLE_IMPLEMENTED, "SetCapsState",
+                     SetCapsState);
+    REGISTER_HANDLER(SDKLIB_GetShiftState, HANDLE_IMPLEMENTED, "GetShiftState",
+                     GetShiftState);
+    REGISTER_HANDLER(SDKLIB_GetCapsState, HANDLE_IMPLEMENTED, "GetCapsState",
+                     GetCapsState);
     REGISTER_HANDLER(SDKLIB_GetSysTime, HANDLE_IMPLEMENTED, "GetSysTime",
                      GetSysTime);
     REGISTER_HANDLER(SDKLIB_SetSysTime, HANDLE_IMPLEMENTED, "SetSysTime",
                      SetSysTime);
-    REGISTER_HANDLER(SDKLIB_GetMasterIDInfo, HANDLE_NAMEONLY, "GetMasterIDInfo",
-                     GetMasterIDInfo);
+    REGISTER_HANDLER(SDKLIB_GetMasterIDInfo, HANDLE_IMPLEMENTED,
+                     "GetMasterIDInfo", GetMasterIDInfo);
+    REGISTER_HANDLER(SDKLIB_GetMasterSerialNumber, HANDLE_IMPLEMENTED,
+                     "GetMasterSerialNumber", GetMasterSerialNumber);
+    REGISTER_HANDLER(SDKLIB_GetMasterVendorInfo, HANDLE_IMPLEMENTED,
+                     "GetMasterVendorInfo", GetMasterVendorInfo);
     REGISTER_HANDLER(SDKLIB_GetLanguageType, HANDLE_IMPLEMENTED,
                      "GetLanguageType", GetLanguageType);
     REGISTER_HANDLER(SDKLIB_SetLanguageType, HANDLE_IMPLEMENTED,
@@ -247,6 +379,16 @@ public:
                      "ClearClipBoard", ClearClipBoard);
     REGISTER_HANDLER(SDKLIB_GetClipBoardTextLength, HANDLE_IMPLEMENTED,
                      "GetClipBoardTextLength", GetClipBoardTextLength);
+    REGISTER_HANDLER(SDKLIB_Tradional2Simple, HANDLE_IMPLEMENTED,
+                     "Tradional2Simple", Tradional2Simple);
+    REGISTER_HANDLER(SDKLIB_Simple2Tradional, HANDLE_IMPLEMENTED,
+                     "Simple2Tradional", Simple2Tradional);
+    REGISTER_HANDLER(SDKLIB_FormatMessage, HANDLE_IMPLEMENTED, "FormatMessage",
+                     FormatMessage);
+    REGISTER_HANDLER(SDKLIB_StrToNumeric, HANDLE_IMPLEMENTED, "StrToNumeric",
+                     StrToNumeric);
+    REGISTER_HANDLER(SDKLIB__GetDriverType, HANDLE_IMPLEMENTED,
+                     "_GetDriverType", _GetDriverType);
     REGISTER_HANDLER(SDKLIB_ConvCharToUnicode, HANDLE_IMPLEMENTED,
                      "ConvCharToUnicode", ConvCharToUnicode);
     REGISTER_HANDLER(SDKLIB_ConvStrToUnicode, HANDLE_IMPLEMENTED,
@@ -338,11 +480,17 @@ public:
                      __truncate);
     REGISTER_HANDLER(SDKLIB___write, HANDLE_IMPLEMENTED, "__write", __write);
 
-    // ── INI ──
+    // ── INI 与系统目录 ──
+    REGISTER_HANDLER(SDKLIB__GetSystemDirectory, HANDLE_IMPLEMENTED,
+                     "_GetSystemDirectory", _GetSystemDirectory);
+    REGISTER_HANDLER(SDKLIB__GetTempPath, HANDLE_IMPLEMENTED, "_GetTempPath",
+                     _GetTempPath);
+    REGISTER_HANDLER(SDKLIB__GetPrivateProfileInt, HANDLE_IMPLEMENTED,
+                     "_GetPrivateProfileInt", _GetPrivateProfileInt);
     REGISTER_HANDLER(SDKLIB__GetPrivateProfileString, HANDLE_IMPLEMENTED,
                      "_GetPrivateProfileString", _GetPrivateProfileString);
-    REGISTER_HANDLER(SDKLIB__WritePrivateProfileString, HANDLE_NAMEONLY,
-                     "_WritePrivateProfileString", _SetPrivateProfileString);
+    REGISTER_HANDLER(SDKLIB__WritePrivateProfileString, HANDLE_IMPLEMENTED,
+                     "_WritePrivateProfileString", _WritePrivateProfileString);
 
     // ── 路径操作 ──
     REGISTER_HANDLER(SDKLIB__afnsplit, HANDLE_IMPLEMENTED, "_afnsplit",
@@ -377,14 +525,36 @@ public:
                      _TellFile);
 
     // ── 程序管理 ──
+    REGISTER_HANDLER(SDKLIB_RunApplicationA, HANDLE_IMPLEMENTED,
+                     "RunApplicationA", RunApplicationA);
+    REGISTER_HANDLER(SDKLIB_GetApplicationNameA, HANDLE_IMPLEMENTED,
+                     "GetApplicationNameA", GetApplicationNameA);
+    REGISTER_HANDLER(SDKLIB_LoadProgramA, HANDLE_IMPLEMENTED, "LoadProgramA",
+                     LoadProgramA);
+    REGISTER_HANDLER(SDKLIB_FreeProgram, HANDLE_IMPLEMENTED, "FreeProgram",
+                     FreeProgram);
+    REGISTER_HANDLER(SDKLIB_ExecuteProgram, HANDLE_IMPLEMENTED,
+                     "ExecuteProgram", ExecuteProgram);
     REGISTER_HANDLER(SDKLIB_GetCurrentPathA, HANDLE_IMPLEMENTED,
                      "GetCurrentPathA", GetCurrentExecutable);
+    REGISTER_HANDLER(SDKLIB_RunApplicationW, HANDLE_IMPLEMENTED,
+                     "RunApplicationW", RunApplicationW);
+    REGISTER_HANDLER(SDKLIB_GetApplicationNameW, HANDLE_IMPLEMENTED,
+                     "GetApplicationNameW", GetApplicationNameW);
+    REGISTER_HANDLER(SDKLIB_LoadProgramW, HANDLE_IMPLEMENTED, "LoadProgramW",
+                     LoadProgramW);
     REGISTER_HANDLER(SDKLIB_GetCurrentPathW, HANDLE_IMPLEMENTED,
                      "GetCurrentPathW", GetCurrentPathW);
     REGISTER_HANDLER(SDKLIB_ProgramIsRunningA, HANDLE_IMPLEMENTED,
                      "ProgramIsRunningA", prgrmIsRunning);
-    REGISTER_HANDLER(SDKLIB_ProgramIsRunningW, HANDLE_NAMEONLY,
+    REGISTER_HANDLER(SDKLIB_ProgramIsRunningW, HANDLE_IMPLEMENTED,
                      "ProgramIsRunningW", ProgramIsRunningW);
+    REGISTER_HANDLER(SDKLIB_FindApplications, HANDLE_IMPLEMENTED,
+                     "FindApplications", FindApplications);
+    REGISTER_HANDLER(SDKLIB_FreeFindApplications, HANDLE_IMPLEMENTED,
+                     "FreeFindApplications", FreeFindApplications);
+    REGISTER_HANDLER(SDKLIB_GetApplicationInfo, HANDLE_IMPLEMENTED,
+                     "GetApplicationInfo", GetApplicationInfo);
     REGISTER_HANDLER(SDKLIB_CheckProgramIsStayResident, HANDLE_IMPLEMENTED,
                      "CheckProgramIsStayResident", CheckProgramIsStayResident);
     REGISTER_HANDLER(SDKLIB_GetApplicationHeadInfoA, HANDLE_IMPLEMENTED,
@@ -421,11 +591,18 @@ public:
                      _FreeLibrary);
 
     // ── 设备 I/O ──
-    REGISTER_HANDLER(SDKLIB_CreateFile, HANDLE_NAMEONLY, "CreateFile",
+    REGISTER_HANDLER(SDKLIB_CreateFile, HANDLE_IMPLEMENTED, "CreateFile",
                      CreateFile);
-    REGISTER_HANDLER(SDKLIB_DeviceIoControl, HANDLE_NAMEONLY, "DeviceIoControl",
-                     DeviceIoControl);
-    REGISTER_HANDLER(SDKLIB_CloseHandle, HANDLE_NAMEONLY, "CloseHandle",
+    REGISTER_HANDLER(SDKLIB_DeleteFile, HANDLE_IMPLEMENTED, "DeleteFile",
+                     DeleteFile);
+    REGISTER_HANDLER(SDKLIB_ReadFile, HANDLE_IMPLEMENTED, "ReadFile", ReadFile);
+    REGISTER_HANDLER(SDKLIB_WriteFile, HANDLE_IMPLEMENTED, "WriteFile",
+                     WriteFile);
+    REGISTER_HANDLER(SDKLIB_SetFilePointer, HANDLE_IMPLEMENTED,
+                     "SetFilePointer", SetFilePointer);
+    REGISTER_HANDLER(SDKLIB_DeviceIoControl, HANDLE_IMPLEMENTED,
+                     "DeviceIoControl", DeviceIoControl);
+    REGISTER_HANDLER(SDKLIB_CloseHandle, HANDLE_IMPLEMENTED, "CloseHandle",
                      CloseHandle);
 
     // ── Wide 文件系统 ──
@@ -447,9 +624,220 @@ public:
     // ── 调试 ──
     REGISTER_HANDLER(SDKLIB_WriteComDebugMsg, HANDLE_IMPLEMENTED,
                      "WriteComDebugMsg", dbgMsg);
+
+    // ── KRNLLIB (0x20000..0x20067) ──
+    REGISTER_KRNL(KRNLLIB_ReadTADInfo, HANDLE_IMPLEMENTED, "ReadTADInfo",
+                  KRNL_ReadTADInfo);
+    REGISTER_KRNL(KRNLLIB_WriteTADInfo, HANDLE_IMPLEMENTED, "WriteTADInfo",
+                  KRNL_WriteTADInfo);
+    REGISTER_KRNL(KRNLLIB_GetTADCityDefault, HANDLE_IMPLEMENTED,
+                  "GetTADCityDefault", KRNL_GetTADCityDefault);
+    REGISTER_KRNL(KRNLLIB__GetLastError, HANDLE_IMPLEMENTED, "_GetLastError",
+                  KRNL__GetLastError);
+    REGISTER_KRNL(KRNLLIB__SetLastError, HANDLE_IMPLEMENTED, "_SetLastError",
+                  KRNL__SetLastError);
+    REGISTER_KRNL(KRNLLIB_FTL_CheckBadBlock, HANDLE_IMPLEMENTED,
+                  "FTL_CheckBadBlock", KRNL_FTL_CheckBadBlock);
+    REGISTER_KRNL(KRNLLIB_FTL_GetCurDiskSize, HANDLE_IMPLEMENTED,
+                  "FTL_GetCurDiskSize", KRNL_FTL_GetCurDiskSize);
+    REGISTER_KRNL(KRNLLIB_FTL_WriteSector, HANDLE_IMPLEMENTED,
+                  "FTL_WriteSector", KRNL_FTL_WriteSector);
+    REGISTER_KRNL(KRNLLIB_FTL_SetDeviceExistHandle, HANDLE_IMPLEMENTED,
+                  "FTL_SetDeviceExistHandle", KRNL_FTL_SetDeviceExistHandle);
+    REGISTER_KRNL(KRNLLIB_FTL_CheckParameter, HANDLE_IMPLEMENTED,
+                  "FTL_CheckParameter", KRNL_FTL_CheckParameter);
+    REGISTER_KRNL(KRNLLIB_FTL_GetCurrentDevice, HANDLE_IMPLEMENTED,
+                  "FTL_GetCurrentDevice", KRNL_FTL_GetCurrentDevice);
+    REGISTER_KRNL(KRNLLIB_FTL_ChangeDriver, HANDLE_IMPLEMENTED,
+                  "FTL_ChangeDriver", KRNL_FTL_ChangeDriver);
+    REGISTER_KRNL(KRNLLIB_FTL_Remove, HANDLE_IMPLEMENTED, "FTL_Remove",
+                  KRNL_FTL_Remove);
+    REGISTER_KRNL(KRNLLIB_FTL_ReadSector, HANDLE_IMPLEMENTED, "FTL_ReadSector",
+                  KRNL_FTL_ReadSector);
+    REGISTER_KRNL(KRNLLIB_FTL_CreateRamDisk, HANDLE_IMPLEMENTED,
+                  "FTL_CreateRamDisk", KRNL_FTL_CreateRamDisk);
+    REGISTER_KRNL(KRNLLIB_FTL_DestroyRamDisk, HANDLE_IMPLEMENTED,
+                  "FTL_DestroyRamDisk", KRNL_FTL_DestroyRamDisk);
+    REGISTER_KRNL(KRNLLIB_FTL_CheckWP, HANDLE_IMPLEMENTED, "FTL_CheckWP",
+                  KRNL_FTL_CheckWP);
+    REGISTER_KRNL(KRNLLIB_FTL_CheckExist, HANDLE_IMPLEMENTED, "FTL_CheckExist",
+                  KRNL_FTL_CheckExist);
+    REGISTER_KRNL(KRNLLIB_InitSmartMediaInfo, HANDLE_IMPLEMENTED,
+                  "InitSmartMediaInfo", KRNL_InitSmartMediaInfo);
+    REGISTER_KRNL(KRNLLIB_FormatSmartMedia, HANDLE_IMPLEMENTED,
+                  "FormatSmartMedia", KRNL_FormatSmartMedia);
+    REGISTER_KRNL(KRNLLIB_UpdateDiskState, HANDLE_IMPLEMENTED,
+                  "UpdateDiskState", KRNL_UpdateDiskState);
+    REGISTER_KRNL(KRNLLIB_CheckCRC, HANDLE_IMPLEMENTED, "CheckCRC",
+                  KRNL_CheckCRC);
+    REGISTER_KRNL(KRNLLIB_SetAlarmTime, HANDLE_IMPLEMENTED, "SetAlarmTime",
+                  KRNL_SetAlarmTime);
+    REGISTER_KRNL(KRNLLIB_ScanPenPosition, HANDLE_IMPLEMENTED,
+                  "ScanPenPosition", KRNL_ScanPenPosition);
+    REGISTER_KRNL(KRNLLIB_GetMROMSetVer, HANDLE_IMPLEMENTED, "GetMROMSetVer",
+                  KRNL_GetMROMSetVer);
+    REGISTER_KRNL(KRNLLIB_DataRomCheckSum, HANDLE_IMPLEMENTED,
+                  "DataRomCheckSum", KRNL_DataRomCheckSum);
+    REGISTER_KRNL(KRNLLIB_GetBatteryValue, HANDLE_IMPLEMENTED,
+                  "GetBatteryValue", KRNL_GetBatteryValue);
+    REGISTER_KRNL(KRNLLIB_InitLCDFreq, HANDLE_IMPLEMENTED, "InitLCDFreq",
+                  KRNL_InitLCDFreq);
+    REGISTER_KRNL(KRNLLIB_InitLCDContrast, HANDLE_IMPLEMENTED,
+                  "InitLCDContrast", KRNL_InitLCDContrast);
+    REGISTER_KRNL(KRNLLIB_GetLCDContrastRange, HANDLE_IMPLEMENTED,
+                  "GetLCDContrastRange", KRNL_GetLCDContrastRange);
+    REGISTER_KRNL(KRNLLIB_TouchPad, HANDLE_IMPLEMENTED, "TouchPad",
+                  KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_DB_Open, HANDLE_IMPLEMENTED, "DB_Open",
+                  KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_SaveCustomDrawing, HANDLE_IMPLEMENTED,
+                  "SaveCustomDrawing", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_FSOptimizeFCopy, HANDLE_IMPLEMENTED,
+                  "FSOptimizeFCopy", KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_GetActiveVRamAddress, HANDLE_IMPLEMENTED,
+                  "GetActiveVRamAddress", KRNL_GetActiveVRamAddress);
+    REGISTER_KRNL(KRNLLIB_Number45Rule, HANDLE_IMPLEMENTED, "Number45Rule",
+                  KRNL_Number45Rule);
+    REGISTER_KRNL(KRNLLIB_RectifyNumericText, HANDLE_IMPLEMENTED,
+                  "RectifyNumericText", KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_Format, HANDLE_IMPLEMENTED, "Format", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_GetInputYear, HANDLE_IMPLEMENTED, "GetInputYear",
+                  KRNL_GetInputYear);
+    REGISTER_KRNL(KRNLLIB_SetInputYear, HANDLE_IMPLEMENTED, "SetInputYear",
+                  KRNL_SetInputYear);
+    REGISTER_KRNL(KRNLLIB_CreateDTVDesk, HANDLE_IMPLEMENTED, "CreateDTVDesk",
+                  KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_CreateBasicDTVDesk, HANDLE_IMPLEMENTED,
+                  "CreateBasicDTVDesk", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_PDETAILVIEW_handleEvent, HANDLE_IMPLEMENTED,
+                  "PDETAILVIEW_handleEvent", KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_DV_DSK_handleEvent, HANDLE_IMPLEMENTED,
+                  "DV_DSK_handleEvent", KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_DV_FixCommand, HANDLE_IMPLEMENTED, "DV_FixCommand",
+                  KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_DV_DSK_drawTitle, HANDLE_IMPLEMENTED,
+                  "DV_DSK_drawTitle", KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_PDVRefresh, HANDLE_IMPLEMENTED, "PDVRefresh",
+                  KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_CreateFieldGroup, HANDLE_IMPLEMENTED,
+                  "CreateFieldGroup", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_PFIELDGROUP_SetCurrentItem, HANDLE_IMPLEMENTED,
+                  "PFIELDGROUP_SetCurrentItem", KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_PFIELDGROUP_SetStartPos, HANDLE_IMPLEMENTED,
+                  "PFIELDGROUP_SetStartPos", KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_ConstructRecEdit, HANDLE_IMPLEMENTED,
+                  "ConstructRecEdit", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_ConstructRecEditFace, HANDLE_IMPLEMENTED,
+                  "ConstructRecEditFace", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_CreateRecordBuf, HANDLE_IMPLEMENTED,
+                  "CreateRecordBuf", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_GetRecordEditBufVal, HANDLE_IMPLEMENTED,
+                  "GetRecordEditBufVal", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_SetRecordEditBufVal, HANDLE_IMPLEMENTED,
+                  "SetRecordEditBufVal", KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_Edit_PDESKBOX_handleEvent, HANDLE_IMPLEMENTED,
+                  "Edit_PDESKBOX_handleEvent", KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_GetSaveRecordID, HANDLE_IMPLEMENTED,
+                  "GetSaveRecordID", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_SetSaveRecordID, HANDLE_IMPLEMENTED,
+                  "SetSaveRecordID", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_DataSize, HANDLE_IMPLEMENTED, "DataSize",
+                  KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_LoadFlashToBuf, HANDLE_IMPLEMENTED, "LoadFlashToBuf",
+                  KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_SetFieldLockFlag, HANDLE_IMPLEMENTED,
+                  "SetFieldLockFlag", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_GetFieldLockFlag, HANDLE_IMPLEMENTED,
+                  "GetFieldLockFlag", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_SetRealFieldBuf, HANDLE_IMPLEMENTED,
+                  "SetRealFieldBuf", KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_GetRealFieldType, HANDLE_IMPLEMENTED,
+                  "GetRealFieldType", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_GetCateFieldMenuItem, HANDLE_IMPLEMENTED,
+                  "GetCateFieldMenuItem", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_CreateTextField, HANDLE_IMPLEMENTED,
+                  "CreateTextField", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_SetRepeatDate, HANDLE_IMPLEMENTED, "SetRepeatDate",
+                  KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_RepeatAtThisDate, HANDLE_IMPLEMENTED,
+                  "RepeatAtThisDate", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_GetFirstRepeatDueDate, HANDLE_IMPLEMENTED,
+                  "GetFirstRepeatDueDate", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_SetEditMode, HANDLE_IMPLEMENTED, "SetEditMode",
+                  KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_SetEditAttr, HANDLE_IMPLEMENTED, "SetEditAttr",
+                  KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_SetDeskEditMode, HANDLE_IMPLEMENTED,
+                  "SetDeskEditMode", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_GetDeskEditMode, HANDLE_IMPLEMENTED,
+                  "GetDeskEditMode", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_SchAlarmProc, HANDLE_IMPLEMENTED, "SchAlarmProc",
+                  KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_GetDateChangedFlag, HANDLE_IMPLEMENTED,
+                  "GetDateChangedFlag", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_SetDateChangedFlag, HANDLE_IMPLEMENTED,
+                  "SetDateChangedFlag", KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_SetAlarm, HANDLE_IMPLEMENTED, "SetAlarm",
+                  KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_AlarmMessage, HANDLE_IMPLEMENTED, "AlarmMessage",
+                  KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_RescanAlarm, HANDLE_IMPLEMENTED, "RescanAlarm",
+                  KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_SetAlarmGlobalVar, HANDLE_IMPLEMENTED,
+                  "SetAlarmGlobalVar", KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_SetShortcutApp, HANDLE_IMPLEMENTED, "SetShortcutApp",
+                  KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_FillTransRect, HANDLE_IMPLEMENTED, "FillTransRect",
+                  KRNL_FillTransRect);
+    REGISTER_KRNL(KRNLLIB_FloodFillWithRegion, HANDLE_IMPLEMENTED,
+                  "FloodFillWithRegion", KRNL_FloodFillWithRegion);
+    REGISTER_KRNL(KRNLLIB_InstallDeskHandleHook, HANDLE_IMPLEMENTED,
+                  "InstallDeskHandleHook", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_UnInstallDeskHandleHook, HANDLE_IMPLEMENTED,
+                  "UnInstallDeskHandleHook", KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_CheckAlarm, HANDLE_IMPLEMENTED, "CheckAlarm",
+                  KRNL_StubVoid);
+    REGISTER_KRNL(KRNLLIB_GetCardInfo, HANDLE_IMPLEMENTED, "GetCardInfo",
+                  KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_nand_get_params, HANDLE_IMPLEMENTED,
+                  "nand_get_params", KRNL_nand_get_params);
+    REGISTER_KRNL(KRNLLIB_nand_read_page, HANDLE_IMPLEMENTED, "nand_read_page",
+                  KRNL_nand_read_page);
+    REGISTER_KRNL(KRNLLIB_SaveSystemSetting, HANDLE_IMPLEMENTED,
+                  "SaveSystemSetting", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_StretchBlt, HANDLE_IMPLEMENTED, "StretchBlt",
+                  KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_PopUpAlarmList, HANDLE_IMPLEMENTED, "PopUpAlarmList",
+                  KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_ExecColorSelector, HANDLE_IMPLEMENTED,
+                  "ExecColorSelector", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_CustomDrawingFileExist, HANDLE_IMPLEMENTED,
+                  "CustomDrawingFileExist", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_OpenCustomDrawing, HANDLE_IMPLEMENTED,
+                  "OpenCustomDrawing", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_ShowStartupMovie, HANDLE_IMPLEMENTED,
+                  "ShowStartupMovie", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_Startup_GetFixedInfo, HANDLE_IMPLEMENTED,
+                  "Startup_GetFixedInfo", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_Startup_LoadContent, HANDLE_IMPLEMENTED,
+                  "Startup_LoadContent", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_GetNextMultiLanguage, HANDLE_IMPLEMENTED,
+                  "GetNextMultiLanguage", KRNL_GetNextMultiLanguage);
+    REGISTER_KRNL(KRNLLIB_GetFreeMemory, HANDLE_IMPLEMENTED, "GetFreeMemory",
+                  KRNL_GetFreeMemory);
+    REGISTER_KRNL(KRNLLIB_SetallocNowId, HANDLE_IMPLEMENTED, "SetallocNowId",
+                  KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_PrintfNotFreeMem, HANDLE_IMPLEMENTED,
+                  "PrintfNotFreeMem", KRNL_StubZero);
+    REGISTER_KRNL(KRNLLIB_ResetSystem, HANDLE_IMPLEMENTED, "ResetSystem",
+                  KRNL_ResetSystem);
+    REGISTER_KRNL(KRNLLIB_nand_is_bad_block, HANDLE_IMPLEMENTED,
+                  "nand_is_bad_block", KRNL_nand_is_bad_block);
   }
 } reg;
 } // namespace
 
 std::array<SyscallFn, SDKLIB_LastService - SDKLIB_FirstService + 1>
     service_table{};
+std::array<SyscallFn, KRNLLIB_LastService - KRNLLIB_FirstService + 1>
+    krnl_service_table{};

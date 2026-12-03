@@ -176,9 +176,11 @@ PrimeU2/
 │   ├── SvcDispatcher.cpp/h          # UC_HOOK_INTR SVC dispatcher
 │   ├── Services.cpp/h, handlers.h, Marshal.h, interrupts.h
 │   ├── svc_common.cpp/h             # VMPath & VFileSystem infrastructure
+│   ├── svc_devices.cpp              # Win32 device I/O, 16 built-in drivers & Master ID
 │   ├── svc_filesystem.cpp           # File I/O, POSIX I/O, dirs, disks, INI, wildcard search
-│   ├── svc_gdi.cpp                  # 2D GDI drawing, pens, clipping, images & LCD buffer
-│   ├── svc_system.cpp               # LCD, heap, time, encoding, PE/modules, events, clipboard
+│   ├── svc_gdi.cpp                  # 2D GDI drawing, Virtual LCD, fonts/text & cursor/icons
+│   ├── svc_krnl.cpp                 # KRNLLIB (0x20000..0x20067) extensions (FTL/NAND/TAD)
+│   ├── svc_system.cpp               # SysVars, encoding, PE/modules, INTC/power, events, clipboard
 │   ├── svc_thread.cpp               # Threading & sync primitive handlers
 │   ├── FaultHandler.cpp/h           # Memory fault hook & Capstone stack trace
 │   ├── GdbStub.cpp/h                # Remote GDB RSP server (port 2345)

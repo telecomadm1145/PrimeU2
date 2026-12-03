@@ -1,6 +1,5 @@
-// svc_system.cpp — 系统级、事件输入、加载器文件、程序管理、设备 I/O handler
+// svc_system.cpp — 系统级、事件输入、加载器文件、程序管理 handler
 #include "svc_common.h"
-
 
 #include "InterruptController.h"
 #include "LCD.h"
@@ -15,13 +14,15 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <cwchar>
 #include <deque>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <mutex>
 #include <vector>
-
 
 // ================================================================
 //  LCD / 系统变量
@@ -29,6 +30,68 @@
 
 static std::atomic<bool> g_lcd_on{true};
 static std::atomic<int32_t> g_lcd_contrast{8};
+
+// 系统锁计数 (LockSystem / UnlockSystem, ROM 0x300c4dc2) 与系统状态变量
+static std::atomic<uint16_t> g_sys_lock_count{0};
+static std::atomic<uint16_t> g_shift_state{0};
+static std::atomic<uint16_t> g_caps_state{0};
+
+namespace {
+struct SysVarState {
+  std::mutex mtx;
+  VirtPtr guest_struct_vp = 0; // 0x44 bytes, mirrored for var == 0 (ROM 0x300e69fc)
+  uint32_t var2_val = 0;       // ROM [0x300c4dc0 + 0x04]
+  uint16_t var3_val = 0;       // ROM [0x300c4dc0 + 0x00]
+  uint16_t var5_val = 0;       // ROM [0x300e69fc + 0x1c]
+  uint16_t var6_val = 2;       // ROM [0x300e69fc + 0x1e] (backlight level 0..3)
+  uint16_t var7_val = 0;       // ROM [0x300e69fc + 0x1a]
+  uint16_t var8_val = 0;       // ROM [0x300e69fc + 0x20]
+  uint16_t var9_val = 0;       // ROM [0x300e69fc + 0x12] (read-only)
+  uint16_t var10_val = 0;      // ROM [0x300e69fc + 0x14]
+  uint16_t var12_val = 180;    // ROM [0x300e69fc + 0x16] (auto power-off timeout)
+  uint16_t var12_idle = 0;     // ROM [0x300e69fc + 0x18]
+  uint16_t var17_val = 0;      // ROM [0x300e69fc + 0x0c]
+  uint16_t var18_val = 0;      // ROM [0x300e69fc + 0x0e]
+  uint16_t var19_val = 0;      // ROM [0x300e69fc + 0x10]
+  uint32_t var85_val = 0;      // ROM [0x300e69fc + 0x28]
+  uint32_t var86_val = 0;      // ROM [0x300e69fc + 0x2c]
+  uint32_t var87_val = 0;      // ROM [0x300e69fc + 0x30]
+  uint32_t var88_val = 0;      // ROM [0x300e69fc + 0x34]
+  uint32_t var1000_val = 0;    // ROM [0x300c4f50 + 0x08]
+};
+SysVarState g_sysvar;
+
+VirtPtr EnsureSysVarGuestStructLocked() {
+  if (g_sysvar.guest_struct_vp == 0) {
+    VirtPtr vp = 0;
+    if (sMemoryManager->DyanmicAlloc(&vp, 0x44) == ERROR_OK && vp != 0) {
+      std::memset(__GET(void *, vp), 0xFF, 0x44);
+      g_sysvar.guest_struct_vp = vp;
+    }
+  }
+  if (g_sysvar.guest_struct_vp != 0) {
+    uint8_t *p = __GET(uint8_t *, g_sysvar.guest_struct_vp);
+    auto w16 = [&](size_t off, uint16_t v) { std::memcpy(p + off, &v, 2); };
+    auto w32 = [&](size_t off, uint32_t v) { std::memcpy(p + off, &v, 4); };
+    w16(0x0c, g_sysvar.var17_val);
+    w16(0x0e, g_sysvar.var18_val);
+    w16(0x10, g_sysvar.var19_val);
+    w16(0x12, g_sysvar.var9_val);
+    w16(0x14, g_sysvar.var10_val);
+    w16(0x16, g_sysvar.var12_val);
+    w16(0x18, g_sysvar.var12_idle);
+    w16(0x1a, g_sysvar.var7_val);
+    w16(0x1c, g_sysvar.var5_val);
+    w16(0x1e, g_sysvar.var6_val);
+    w16(0x20, g_sysvar.var8_val);
+    w32(0x28, g_sysvar.var85_val);
+    w32(0x2c, g_sysvar.var86_val);
+    w32(0x30, g_sysvar.var87_val);
+    w32(0x34, g_sysvar.var88_val);
+  }
+  return g_sysvar.guest_struct_vp;
+}
+} // namespace
 
 uint32_t GetLCDContrast(SystemServiceArguments *args) {
   return static_cast<uint32_t>(g_lcd_contrast.load());
@@ -65,12 +128,135 @@ uint32_t GetActiveLCD(SystemServiceArguments *args) {
 
 static uint32_t SetSystemVariable_impl(uint32_t var, uint32_t type,
                                        uint32_t value) {
-  printf("    + sys.var %d (type %d) <- %d\n", var, type, value);
-  if (var == 89)
-    return (uint32_t)-1;
-  if (var == 6 && type == 2)
-    sLCDHandler->brightness_level = value;
-  return (uint32_t)0;
+  const bool is_query = (type == 0xFFFFu);
+  std::lock_guard lg(g_sysvar.mtx);
+  uint32_t ret = 0;
+  switch (var) {
+  case 0:
+    return EnsureSysVarGuestStructLocked();
+  case 1:
+    return static_cast<uint32_t>(g_sys_lock_count.load());
+  case 2: {
+    uint32_t prev = g_sysvar.var2_val;
+    if (value != 0xFFFFFFFFu)
+      g_sysvar.var2_val = value;
+    return prev;
+  }
+  case 3: {
+    uint16_t prev = g_sysvar.var3_val;
+    if (!is_query)
+      g_sysvar.var3_val = static_cast<uint16_t>(value & 0xFFFFu);
+    return static_cast<uint32_t>(prev);
+  }
+  case 5: {
+    uint16_t v16 = static_cast<uint16_t>(value & 0xFFFFu);
+    if (v16 != 0xFFFFu)
+      g_sysvar.var5_val = v16;
+    ret = g_sysvar.var5_val;
+    break;
+  }
+  case 6: {
+    uint16_t v16 = static_cast<uint16_t>(value & 0xFFFFu);
+    if (!is_query && v16 < 4u) {
+      g_sysvar.var6_val = v16;
+      sLCDHandler->brightness_level = v16;
+    }
+    ret = g_sysvar.var6_val;
+    break;
+  }
+  case 7: {
+    if (!is_query)
+      g_sysvar.var7_val = (value != 0) ? 1u : 0u;
+    ret = g_sysvar.var7_val;
+    break;
+  }
+  case 8: {
+    if (!is_query)
+      g_sysvar.var8_val = static_cast<uint16_t>(value & 0xFFFFu);
+    ret = g_sysvar.var8_val;
+    break;
+  }
+  case 9:
+    return static_cast<uint32_t>(g_sysvar.var9_val);
+  case 10: {
+    if (!is_query)
+      g_sysvar.var10_val = (value != 0) ? 1u : 0u;
+    ret = g_sysvar.var10_val;
+    break;
+  }
+  case 12: {
+    if (!is_query) {
+      g_sysvar.var12_val = static_cast<uint16_t>(value & 0xFFFFu);
+      g_sysvar.var12_idle = 0;
+    }
+    ret = g_sysvar.var12_val;
+    break;
+  }
+  case 17: {
+    uint16_t prev = g_sysvar.var17_val;
+    if (!is_query)
+      g_sysvar.var17_val = static_cast<uint16_t>(value & 0xFFFFu);
+    EnsureSysVarGuestStructLocked();
+    return static_cast<uint32_t>(prev);
+  }
+  case 18: {
+    if (!is_query)
+      g_sysvar.var18_val = static_cast<uint16_t>(value & 0xFFFFu);
+    ret = g_sysvar.var18_val;
+    break;
+  }
+  case 19: {
+    if (!is_query)
+      g_sysvar.var19_val = static_cast<uint16_t>(value & 0xFFFFu);
+    ret = g_sysvar.var19_val;
+    break;
+  }
+  case 85: {
+    uint32_t prev = g_sysvar.var85_val;
+    if (!is_query) {
+      g_sysvar.var85_val = value;
+      EnsureSysVarGuestStructLocked();
+    }
+    return prev;
+  }
+  case 86: {
+    uint32_t prev = g_sysvar.var86_val;
+    if (!is_query) {
+      g_sysvar.var86_val = value;
+      EnsureSysVarGuestStructLocked();
+    }
+    return prev;
+  }
+  case 87: {
+    uint32_t prev = g_sysvar.var87_val;
+    if (!is_query) {
+      g_sysvar.var87_val = value;
+      EnsureSysVarGuestStructLocked();
+    }
+    return prev;
+  }
+  case 88: {
+    uint32_t prev = g_sysvar.var88_val;
+    if (!is_query) {
+      g_sysvar.var88_val = value;
+      EnsureSysVarGuestStructLocked();
+    }
+    return prev;
+  }
+  case 89:
+    // ROM 0x30003974 returns total free dynamic heap bytes
+    return 32u * 1024u * 1024u;
+  case 0x1000: {
+    uint32_t prev = g_sysvar.var1000_val;
+    if (!is_query)
+      g_sysvar.var1000_val = value;
+    return prev;
+  }
+  default:
+    return 0;
+  }
+  EnsureSysVarGuestStructLocked();
+  return ret;
 }
 uint32_t SetSystemVariable(SystemServiceArguments *args) {
   return AutoBind<decltype(SetSystemVariable_impl)>::thunk<
@@ -202,10 +388,24 @@ uint32_t Delay(SystemServiceArguments *args) {
 //  电源 / 中断
 // ================================================================
 
-extern "C" uint32_t ExitProcess(uint32_t);
-
 static std::atomic<uint32_t> g_auto_power_off_enabled{1};
 static std::atomic<uint32_t> g_auto_power_off_timeout{180};
+static std::atomic<int32_t> g_battery_low_status{0};
+
+static std::mutex g_sys_key_mtx;
+static uint16_t g_sys_key_state[2]{0, 0};
+
+struct IrqState {
+  bool masked = true;
+  VirtPtr event_handle = 0;
+  VirtPtr isr_ptr = 0;
+  uint32_t isr_arg = 0;
+  uint32_t mode = 0;
+  uint32_t polarity = 0;
+  uint32_t filter = 0;
+};
+static std::mutex g_irq_mtx;
+static std::unordered_map<uint32_t, IrqState> g_irq_table;
 
 uint32_t SetAutoPowerOff(SystemServiceArguments *args) {
   uint32_t mode = args->r0;
@@ -223,7 +423,36 @@ uint32_t SetAutoPowerOff(SystemServiceArguments *args) {
 }
 
 uint32_t SysPowerOff(SystemServiceArguments *args) {
-  ExitProcess(0);
+  // ROM 0x3000407C: returns -1 if system is locked via LockSystem
+  if (g_sys_lock_count.load() != 0)
+    return static_cast<uint32_t>(-1);
+  g_lcd_on.store(false);
+  {
+    std::lock_guard lg(g_sysvar.mtx);
+    g_sysvar.var12_idle = 0;
+  }
+  printf("    +SysPowerOff: system suspended (LCD off)\n");
+  return 0;
+}
+
+uint32_t SetSysKeyState(SystemServiceArguments *args) {
+  const uint16_t *state =
+      args->r0 ? __GET(const uint16_t *, args->r0) : nullptr;
+  if (!state)
+    return 0;
+  std::lock_guard lg(g_sys_key_mtx);
+  g_sys_key_state[0] = state[0];
+  g_sys_key_state[1] = state[1];
+  return 0;
+}
+
+uint32_t GetSysKeyState(SystemServiceArguments *args) {
+  uint16_t *state = args->r0 ? __GET(uint16_t *, args->r0) : nullptr;
+  if (!state)
+    return 0;
+  std::lock_guard lg(g_sys_key_mtx);
+  state[0] = g_sys_key_state[0];
+  state[1] = g_sys_key_state[1];
   return 0;
 }
 
@@ -233,54 +462,90 @@ uint32_t GetBatteryType(SystemServiceArguments *args) {
 }
 
 uint32_t BatteryLowCheck(SystemServiceArguments *args) {
-  // -1 battery low
-  // -2 battery critical
-  return 0;
+  // ROM 0x3000D2E0: 0 = OK, -1 = battery low (<3.55V), -2 = battery critical (<=3.45V)
+  return static_cast<uint32_t>(g_battery_low_status.load());
 }
 
 uint32_t InterruptInitialize(SystemServiceArguments *args) {
   uint32_t irq = args->r0;
+  VirtPtr hEvent = args->r1;
   VirtPtr isr_ptr = args->r2;
-  printf("   +InterruptInitialize IRQ: %d -> %p\n", irq,
-         (void *)(uintptr_t)isr_ptr);
-  sInterruptController->RegisterISR(irq, isr_ptr);
+  uint32_t isr_arg = args->r3;
+  printf("   +InterruptInitialize IRQ: %u (evt=0x%08X, isr=0x%08X, arg=0x%X)\n",
+         irq, hEvent, isr_ptr, isr_arg);
+  {
+    std::lock_guard lg(g_irq_mtx);
+    IrqState &st = g_irq_table[irq];
+    st.event_handle = hEvent;
+    st.isr_ptr = isr_ptr;
+    st.isr_arg = isr_arg;
+    st.masked = false; // ROM 0x3000084C calls InterruptMask (unmasks IRQ)
+  }
+  if (isr_ptr != 0)
+    sInterruptController->RegisterISR(irq, isr_ptr);
+  sInterruptController->AcknowledgeIRQ(irq);
   return 1;
 }
 
 uint32_t InterruptDone(SystemServiceArguments *args) {
   uint32_t irq = args->r0;
-  // printf("   +InterruptDone IRQ: %d\n", irq);
   sInterruptController->AcknowledgeIRQ(irq);
   return 1;
 }
 
 uint32_t InterruptDisable(SystemServiceArguments *args) {
   uint32_t irq = args->r0;
-  // printf("   +InterruptDisable IRQ: %d\n", irq);
+  {
+    std::lock_guard lg(g_irq_mtx);
+    g_irq_table[irq].masked = true;
+  }
   sInterruptController->UnregisterISR(irq);
   return 1;
 }
 
 uint32_t InterruptMask(SystemServiceArguments *args) {
   uint32_t irq = args->r0;
-  // printf("   +InterruptMask IRQ: %d\n", irq);
+  // ROM 0x30000520: clears mask bit (enables/unmasks IRQ)
+  {
+    std::lock_guard lg(g_irq_mtx);
+    g_irq_table[irq].masked = false;
+  }
   return 1;
 }
 
+uint32_t InterruptSetMode(SystemServiceArguments *args) {
+  uint32_t irq = args->r0;
+  uint32_t mode = args->r1;
+  uint32_t polarity = args->r2;
+  uint32_t filter = args->r3;
+  std::lock_guard lg(g_irq_mtx);
+  IrqState &st = g_irq_table[irq];
+  st.mode = mode;
+  st.polarity = polarity;
+  st.filter = filter;
+  return 0;
+}
+
 // ================================================================
-//  事件输入系统
+//  事件输入系统 & Pen 扩展
 // ================================================================
 
 static int _ui_thread_id = 0;
 static std::mutex g_event_lock;
 static std::vector<UIMultipressEvent> g_events_queue;
 static std::deque<ui_event_prime_s> g_posted_events;
+static std::deque<ui_event_prime_s> g_pen_events_queue;
 static std::atomic<uint32_t> g_event_type_mask{0xFFFFFFFFu};
 static constexpr size_t MAX_MULTIPRESS_EVENTS = 8;
 static UIMultipressEvent touch_states[MAX_MULTIPRESS_EVENTS];
 static std::atomic<int> special_event = 0;
 static std::atomic<bool> touch = false;
-
+static uint32_t g_pen_down = 0; // 1 = down, 8 = up, 0 = cleared
+static uint16_t g_last_pen_x = 0;
+static uint16_t g_last_pen_y = 0;
+static uint16_t g_sys_timer_flag = 0;
+static uint16_t g_device_timer_flag = 0;
+static std::array<uint8_t, 64> g_secret_key{};
 
 void EnqueueEvent(UIMultipressEvent uime) {
   std::lock_guard lg(g_event_lock);
@@ -292,11 +557,29 @@ void EnqueueSpecial(int val) { special_event.store(val); }
 void TouchUpdate(int x, int y, int finger_id, ui_event_type_e status) {
   if (finger_id < 0 || finger_id >= (int)MAX_MULTIPRESS_EVENTS)
     return;
+  std::lock_guard lg(g_event_lock);
   touch_states[finger_id].finger_id = finger_id;
   touch_states[finger_id].touch_x = x;
   touch_states[finger_id].touch_y = y;
   touch_states[finger_id].status = status;
   touch.store(true);
+
+  if (finger_id == 0) {
+    g_last_pen_x = static_cast<uint16_t>(x);
+    g_last_pen_y = static_cast<uint16_t>(y);
+    if (status == UI_EVENT_TYPE_TOUCH_BEGIN || status == UI_EVENT_TYPE_TOUCH_MOVE)
+      g_pen_down = 1;
+    else if (status == UI_EVENT_TYPE_TOUCH_END)
+      g_pen_down = 8;
+
+    ui_event_prime_s pe{};
+    pe.event_type = status;
+    pe.touch_x = g_last_pen_x;
+    pe.touch_y = g_last_pen_y;
+    if (g_pen_events_queue.size() >= 32)
+      g_pen_events_queue.pop_front();
+    g_pen_events_queue.push_back(pe);
+  }
 }
 
 uint32_t GetEvent(SystemServiceArguments *args) {
@@ -407,8 +690,14 @@ uint32_t ClearAllEvents(SystemServiceArguments *args) {
   std::lock_guard lg(g_event_lock);
   g_posted_events.clear();
   g_events_queue.clear();
+  g_pen_events_queue.clear();
   special_event.store(0);
   touch.store(false);
+  g_pen_down = 0;
+  g_last_pen_x = 0;
+  g_last_pen_y = 0;
+  g_sys_timer_flag = 0;
+  g_device_timer_flag = 0;
   std::memset(touch_states, 0, sizeof(touch_states));
   return 0;
 }
@@ -467,11 +756,255 @@ uint32_t TestKeyEvent(SystemServiceArguments *args) {
   return 0;
 }
 
+uint32_t GetPenEvent(SystemServiceArguments *args) {
+  ui_event_prime_s *evt =
+      args->r0 ? __GET(ui_event_prime_s *, args->r0) : nullptr;
+  if (!evt)
+    return 0;
+  std::lock_guard lg(g_event_lock);
+  if (!g_pen_events_queue.empty()) {
+    *evt = g_pen_events_queue.front();
+    g_pen_events_queue.pop_front();
+    return 1;
+  }
+  if (g_pen_down == 1) {
+    evt->event_type = UI_EVENT_TYPE_TOUCH_BEGIN;
+    evt->touch_x = g_last_pen_x;
+    evt->touch_y = g_last_pen_y;
+    return 1;
+  }
+  evt->event_type = UI_EVENT_TYPE_TOUCH_END;
+  evt->touch_x = g_last_pen_x;
+  evt->touch_y = g_last_pen_y;
+  return 0;
+}
+
+uint32_t CheckPenEvent(SystemServiceArguments *args) {
+  std::lock_guard lg(g_event_lock);
+  if (!g_pen_events_queue.empty() || g_pen_down == 1)
+    return 1;
+  return 0;
+}
+
+uint32_t ClearPenEvent(SystemServiceArguments *args) {
+  std::lock_guard lg(g_event_lock);
+  g_pen_events_queue.clear();
+  return 0;
+}
+
+uint32_t PutSystemEvent(SystemServiceArguments *args) {
+  const ui_event_prime_s *evt =
+      args->r0 ? __GET(const ui_event_prime_s *, args->r0) : nullptr;
+  if (!evt)
+    return 0;
+  std::lock_guard lg(g_event_lock);
+  if (evt->event_type == UI_EVENT_TYPE_DEVICE_TIMER) {
+    g_device_timer_flag = 1;
+    return 0;
+  }
+  if (evt->event_type == UI_EVENT_TYPE_SYS_TIMER && evt->key_code0 == 1) {
+    g_sys_timer_flag = 1;
+  }
+  if (evt->event_type == UI_EVENT_TYPE_TOUCH_BEGIN ||
+      evt->event_type == UI_EVENT_TYPE_TOUCH_MOVE ||
+      evt->event_type == UI_EVENT_TYPE_TOUCH_END ||
+      evt->event_type == UI_EVENT_TYPE_KEY) {
+    if (!g_pen_events_queue.empty()) {
+      auto &back = g_pen_events_queue.back();
+      if (back.event_type == evt->event_type &&
+          (evt->event_type == UI_EVENT_TYPE_TOUCH_BEGIN ||
+           (evt->event_type == UI_EVENT_TYPE_KEY &&
+            (back.key_code0 == KEY_USB_INSERTION ||
+             back.key_code0 == KEY_POWER)))) {
+        back.key_code0 = evt->key_code0;
+        back.key_code1 = evt->key_code1;
+        back.usb_data = evt->usb_data;
+        return 0;
+      }
+    }
+    if (g_pen_events_queue.size() >= 32)
+      g_pen_events_queue.pop_front();
+    g_pen_events_queue.push_back(*evt);
+    return 0;
+  }
+  if (g_posted_events.size() >= 32)
+    g_posted_events.pop_front();
+  g_posted_events.push_back(*evt);
+  return 0;
+}
+
+uint32_t GetPendEvent(SystemServiceArguments *args) {
+  ui_event_prime_s *evt =
+      args->r0 ? __GET(ui_event_prime_s *, args->r0) : nullptr;
+  if (!evt)
+    return 0;
+  std::lock_guard lg(g_event_lock);
+  if (!g_posted_events.empty()) {
+    *evt = g_posted_events.front();
+    g_posted_events.pop_front();
+    return 1;
+  }
+  return 0;
+}
+
+uint32_t TestPendEvent(SystemServiceArguments *args) {
+  ui_event_prime_s *evt =
+      args->r0 ? __GET(ui_event_prime_s *, args->r0) : nullptr;
+  uint32_t mask = g_event_type_mask.load();
+  std::lock_guard lg(g_event_lock);
+  if (!g_posted_events.empty()) {
+    const auto &front = g_posted_events.front();
+    if (evt)
+      *evt = front;
+    if ((static_cast<uint32_t>(front.event_type) & mask) != 0)
+      return 1;
+  }
+  if (g_sys_timer_flag != 0) {
+    if (evt)
+      evt->event_type = UI_EVENT_TYPE_INVALID;
+    return 1;
+  }
+  if (g_device_timer_flag != 0 && (mask & UI_EVENT_TYPE_DEVICE_TIMER) != 0) {
+    if (evt)
+      evt->event_type = UI_EVENT_TYPE_INVALID;
+    return 1;
+  }
+  if (evt)
+    evt->event_type = UI_EVENT_TYPE_INVALID;
+  return 0;
+}
+
+uint32_t ClearPendEvent(SystemServiceArguments *args) {
+  std::lock_guard lg(g_event_lock);
+  g_posted_events.clear();
+  return 0;
+}
+
+uint32_t ClearPenState(SystemServiceArguments *args) {
+  std::lock_guard lg(g_event_lock);
+  g_pen_down = 0;
+  g_last_pen_x = 0;
+  g_last_pen_y = 0;
+  return 0;
+}
+
+uint32_t PenDelay(SystemServiceArguments *args) {
+  uint32_t ticks_10ms = args->r0;
+  uint16_t *outX = args->r1 ? __GET(uint16_t *, args->r1) : nullptr;
+  uint16_t *outY = args->r2 ? __GET(uint16_t *, args->r2) : nullptr;
+  uint32_t total_ms = ticks_10ms * 10;
+  auto deadline = std::chrono::steady_clock::now() +
+                  std::chrono::milliseconds(total_ms);
+  while (true) {
+    {
+      std::lock_guard lg(g_event_lock);
+      if (!g_pen_events_queue.empty()) {
+        auto ev = g_pen_events_queue.front();
+        g_pen_events_queue.pop_front();
+        if (ev.event_type == UI_EVENT_TYPE_TOUCH_BEGIN) {
+          g_last_pen_x = ev.touch_x;
+          g_last_pen_y = ev.touch_y;
+          g_pen_down = 1;
+          if (outX && outY) {
+            *outX = ev.touch_x;
+            *outY = ev.touch_y;
+          }
+          return static_cast<uint32_t>(-1);
+        }
+        if (ev.event_type == UI_EVENT_TYPE_KEY) {
+          int16_t kc = static_cast<int16_t>(ev.key_code0);
+          if (kc == KEY_POWER)
+            return static_cast<uint32_t>(-1);
+          if (kc != 0)
+            return static_cast<uint32_t>(static_cast<int32_t>(kc));
+        }
+      }
+      if (!g_events_queue.empty()) {
+        auto uime = g_events_queue.front();
+        g_events_queue.erase(g_events_queue.begin());
+        int16_t kc = static_cast<int16_t>(uime.key_code0);
+        if (kc == KEY_POWER)
+          return static_cast<uint32_t>(-1);
+        if (kc != 0)
+          return static_cast<uint32_t>(static_cast<int32_t>(kc));
+      }
+      if (touch.load()) {
+        for (size_t i = 0; i < MAX_MULTIPRESS_EVENTS; ++i) {
+          if (touch_states[i].status == UI_EVENT_TYPE_TOUCH_BEGIN) {
+            touch.store(false);
+            g_last_pen_x = touch_states[i].touch_x;
+            g_last_pen_y = touch_states[i].touch_y;
+            g_pen_down = 1;
+            if (outX && outY) {
+              *outX = g_last_pen_x;
+              *outY = g_last_pen_y;
+            }
+            return static_cast<uint32_t>(-1);
+          }
+        }
+      }
+    }
+    if (ticks_10ms == 0 || std::chrono::steady_clock::now() >= deadline)
+      return 0;
+    g_SyncFactory->SleepMillis(10);
+  }
+}
+
+uint32_t CompSecretkey(SystemServiceArguments *args) {
+  const uint8_t *buf = args->r0 ? __GET(const uint8_t *, args->r0) : nullptr;
+  uint32_t len = args->r1;
+  if (!buf)
+    return static_cast<uint32_t>(-1);
+  std::lock_guard lg(g_event_lock);
+  uint32_t n = std::min<uint32_t>(len, static_cast<uint32_t>(g_secret_key.size()));
+  for (uint32_t i = 0; i < n; ++i) {
+    if (buf[i] != g_secret_key[i]) {
+      int16_t diff = static_cast<int16_t>(static_cast<int>(buf[i]) -
+                                          static_cast<int>(g_secret_key[i]));
+      return static_cast<uint32_t>(static_cast<int32_t>(diff));
+    }
+  }
+  return 0;
+}
+
+uint32_t ClearSecretkey(SystemServiceArguments *args) {
+  std::lock_guard lg(g_event_lock);
+  g_secret_key.fill(0);
+  return 0;
+}
+
 // ================================================================
 //  程序管理
 // ================================================================
 
+static VirtPtr OpenLoaderFileForVmPath(const std::string &vmPath);
+static void CloseLoaderFile(VirtPtr fdVp);
+
 static VirtPtr g_program_struc = 0;
+static std::string g_program_struc_path;
+static std::mutex g_program_mtx;
+
+struct LoadedProgramRecord {
+  VirtPtr struc_vp = 0;
+  VirtPtr path_w_vp = 0;
+  VirtPtr exe_fd_vp = 0;
+  std::string vm_path;
+  std::string host_path;
+  uint32_t ref_count = 0;
+  uint32_t running_count = 0;
+  uint32_t image_base = 0;
+  uint32_t entry_va = 0;
+  uint16_t flags = 0;
+};
+static std::vector<LoadedProgramRecord> g_loaded_programs;
+static VirtPtr g_find_apps_buf = 0;
+
+static std::string NormalizeVmPathKey(const std::string &vmPath) {
+  std::string s = VMPath::normalize_slashes(vmPath);
+  for (char &c : s)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return s;
+}
 
 static std::string ResolveLibraryHostPath(const std::string &libname) {
   auto path = VMPath::toHost(libname.c_str());
@@ -499,6 +1032,89 @@ static std::string ResolveLibraryHostPath(const std::string &libname) {
     return winPath;
 
   return path;
+}
+
+static void WriteProgramStrucFields(VirtPtr vp, const std::string &vmPath,
+                                    uint32_t slot, uint32_t refCount,
+                                    uint32_t runningCount, uint16_t type,
+                                    uint16_t flags, uint32_t modHandle,
+                                    VirtPtr pathWVp, VirtPtr exeFdVp) {
+  uint8_t *p = __GET(uint8_t *, vp);
+  std::memset(p, 0, 0x250);
+  size_t copyLen = std::min<size_t>(vmPath.size(), 0x4F);
+  std::memcpy(p, vmPath.data(), copyLen);
+  p[copyLen] = '\0';
+
+  auto w16 = [&](size_t off, uint16_t v) { std::memcpy(p + off, &v, 2); };
+  auto w32 = [&](size_t off, uint32_t v) { std::memcpy(p + off, &v, 4); };
+  w32(0x50, slot);
+  w32(0x54, refCount);
+  w32(0x58, runningCount);
+  w32(0x5C, modHandle);
+  w16(0x64, type);
+  w16(0x66, flags);
+  w32(0x68, modHandle);
+  w32(0x6C, pathWVp);
+  w32(0x70, 0);
+  w32(0x74, exeFdVp);
+}
+
+static VirtPtr GetCurrentProgramStructLocked() {
+  std::string curVmPath = VMPath::toVM(runningApplicationImagePath.c_str());
+  if (curVmPath.empty())
+    curVmPath = runningApplicationImagePath;
+  if (g_program_struc == 0 || g_program_struc_path != curVmPath) {
+    if (g_program_struc == 0) {
+      if (sMemoryManager->DyanmicAlloc(&g_program_struc, 0x250) != ERROR_OK ||
+          !g_program_struc) {
+        return 0;
+      }
+    }
+    std::wstring wpath = VMPath::utf8_to_wstr(curVmPath);
+    VirtPtr pathWVp = 0;
+    size_t wbytes = (wpath.size() + 1) * sizeof(wchar_t);
+    if (sMemoryManager->DyanmicAlloc(&pathWVp, wbytes) == ERROR_OK && pathWVp) {
+      std::memcpy(__GET(void *, pathWVp), wpath.c_str(), wbytes);
+    }
+    VirtPtr exeFdVp = OpenLoaderFileForVmPath(curVmPath);
+    auto img = GetPEImageByName("");
+    uint32_t modBase = img ? img->actualImageBase : 0;
+    WriteProgramStrucFields(g_program_struc, curVmPath, 0, 1, 1, 1, 0, modBase,
+                            pathWVp, exeFdVp);
+    g_program_struc_path = curVmPath;
+  }
+  return g_program_struc;
+}
+
+static bool PathsMatchProgram(const std::string &queryVm,
+                              const std::string &targetVm) {
+  if (queryVm.empty() || targetVm.empty())
+    return false;
+  std::string q = NormalizeVmPathKey(queryVm);
+  std::string t = NormalizeVmPathKey(targetVm);
+  if (q == t)
+    return true;
+  std::string qname = fs::path(q).filename().string();
+  std::string tname = fs::path(t).filename().string();
+  return !qname.empty() && qname == tname;
+}
+
+static uint32_t ExtractPeEntryVa(uint32_t imageBase) {
+  if (!imageBase)
+    return 0;
+  const uint8_t *base = __GET(const uint8_t *, imageBase);
+  if (!base || base[0] != 'M' || base[1] != 'Z')
+    return 0;
+  uint32_t lfanew = 0;
+  std::memcpy(&lfanew, base + 0x3C, sizeof(uint32_t));
+  if (lfanew > 0x1000)
+    return 0;
+  const uint8_t *nt = base + lfanew;
+  if (nt[0] != 'P' || nt[1] != 'E' || nt[2] != 0 || nt[3] != 0)
+    return 0;
+  uint32_t entryRva = 0;
+  std::memcpy(&entryRva, nt + 24 + 16, sizeof(uint32_t));
+  return entryRva ? (imageBase + entryRva) : 0;
 }
 
 uint32_t _FindResourceW(SystemServiceArguments *args) {
@@ -579,17 +1195,34 @@ uint32_t _GetModuleHandleW(SystemServiceArguments *args) {
 }
 
 uint32_t prgrmIsRunning(SystemServiceArguments *args) {
-  printf("    program: %s\n", __GET(char *, args->r0));
-  if (g_program_struc == 0)
-    sMemoryManager->DyanmicAlloc(&g_program_struc, 0x250);
-  return g_program_struc;
+  const char *name = args->r0 ? __GET(const char *, args->r0) : nullptr;
+  if (!name || !*name)
+    return 0;
+  std::lock_guard lg(g_program_mtx);
+  for (const auto &rec : g_loaded_programs) {
+    if (rec.running_count > 0 && PathsMatchProgram(name, rec.vm_path))
+      return rec.struc_vp;
+  }
+  VirtPtr cur = GetCurrentProgramStructLocked();
+  if (cur && PathsMatchProgram(name, g_program_struc_path))
+    return cur;
+  return 0;
 }
 
 uint32_t ProgramIsRunningW(SystemServiceArguments *args) {
-  printf("    program: %ls\n", __GET(wchar_t *, args->r0));
-  if (g_program_struc == 0)
-    sMemoryManager->DyanmicAlloc(&g_program_struc, 0x250);
-  return g_program_struc;
+  const wchar_t *nameW = args->r0 ? __GET(const wchar_t *, args->r0) : nullptr;
+  if (!nameW || !*nameW)
+    return 0;
+  std::string name = VMPath::wstr_to_utf8(std::wstring(nameW));
+  std::lock_guard lg(g_program_mtx);
+  for (const auto &rec : g_loaded_programs) {
+    if (rec.running_count > 0 && PathsMatchProgram(name, rec.vm_path))
+      return rec.struc_vp;
+  }
+  VirtPtr cur = GetCurrentProgramStructLocked();
+  if (cur && PathsMatchProgram(name, g_program_struc_path))
+    return cur;
+  return 0;
 }
 
 uint32_t CheckProgramIsStayResident(SystemServiceArguments *args) {
@@ -710,318 +1343,358 @@ uint32_t GetApplicationHeadInfoW(SystemServiceArguments *args) {
   if (!vmPathW || !outInfo)
     return static_cast<uint32_t>(-1);
   std::wstring hostPathW = VMPath::toHostW(vmPathW);
+#ifdef _WIN32
   FILE *fp = _wfopen(hostPathW.c_str(), L"rb");
+#else
+  FILE *fp = std::fopen(VMPath::wstr_to_utf8(hostPathW).c_str(), "rb");
+#endif
   if (!fp)
     return static_cast<uint32_t>(-1);
   return FillAppHeadInfoFromFile(fp, outInfo);
 }
 
-#pragma pack(push, 1)
-typedef struct _MASTER_ID_INFO {
-  char a1[40];
-  char a2[18];
-  char master_id_suffix[18];
-  char master_id_suffixa[18];
-  char a3[78];
-} MASTER_ID_INFO;
-#pragma pack(pop)
+static uint32_t ExtractAppDisplayNameW(const std::string &vmPath,
+                                       wchar_t *outNameW, uint32_t maxChars) {
+  if (!outNameW)
+    return 0;
+  if (maxChars == 0)
+    return 0;
+  outNameW[0] = L'\0';
+  if (vmPath.empty())
+    return 0;
 
-uint32_t GetMasterIDInfo(SystemServiceArguments *args) {
-  auto ptr = __GET(_MASTER_ID_INFO *, args->r0);
-  memset(ptr, 0, sizeof(_MASTER_ID_INFO));
-  strcpy(ptr->a2, "PrimU2");
-  strcpy(ptr->master_id_suffix, "watashi no onanii o mite kudasai");
-  // strcpy(ptr->a3, "BESTARTOS114514");
+  std::string norm = VMPath::normalize_slashes(vmPath);
+  while (!norm.empty() && norm.back() == '\\')
+    norm.pop_back();
+  size_t slash = norm.find_last_of('\\');
+  std::string base =
+      (slash == std::string::npos) ? norm : norm.substr(slash + 1);
+  size_t dot = base.find_last_of('.');
+  std::string stem = (dot == std::string::npos || dot == 0)
+                         ? base
+                         : base.substr(0, dot);
+  std::wstring wstem = VMPath::utf8_to_wstr(stem);
+  size_t n = std::min<size_t>(wstem.size(), maxChars - 1);
+  if (n > 0)
+    std::memcpy(outNameW, wstem.data(), n * sizeof(wchar_t));
+  outNameW[n] = L'\0';
+  return static_cast<uint32_t>(n);
+}
+
+uint32_t GetApplicationNameA(SystemServiceArguments *args) {
+  const char *vmPath = args->r0 ? __GET(const char *, args->r0) : nullptr;
+  wchar_t *outNameW = args->r1 ? __GET(wchar_t *, args->r1) : nullptr;
+  uint32_t maxLenAndFlags = args->r2;
+  if (!outNameW)
+    return 0;
+  uint32_t maxChars =
+      (maxLenAndFlags == 0xFFFFu || maxLenAndFlags == 0)
+          ? 0x32u
+          : (maxLenAndFlags & 0x7FFFu);
+  if (maxChars == 0)
+    maxChars = 0x32u;
+  if (!vmPath) {
+    outNameW[0] = L'\0';
+    return 0;
+  }
+  return ExtractAppDisplayNameW(vmPath, outNameW, maxChars);
+}
+
+uint32_t GetApplicationNameW(SystemServiceArguments *args) {
+  const wchar_t *vmPathW =
+      args->r0 ? __GET(const wchar_t *, args->r0) : nullptr;
+  wchar_t *outNameW = args->r1 ? __GET(wchar_t *, args->r1) : nullptr;
+  uint32_t maxLenAndFlags = args->r2;
+  if (!outNameW)
+    return 0;
+  uint32_t maxChars =
+      (maxLenAndFlags == 0xFFFFu || maxLenAndFlags == 0)
+          ? 0x32u
+          : (maxLenAndFlags & 0x7FFFu);
+  if (maxChars == 0)
+    maxChars = 0x32u;
+  if (!vmPathW) {
+    outNameW[0] = L'\0';
+    return 0;
+  }
+  std::string vmPath = VMPath::wstr_to_utf8(std::wstring(vmPathW));
+  return ExtractAppDisplayNameW(vmPath, outNameW, maxChars);
+}
+
+uint32_t FindApplications(SystemServiceArguments *args) {
+  const char *pattern = args->r0 ? __GET(const char *, args->r0) : nullptr;
+  // uint16_t appType = static_cast<uint16_t>(args->r1 & 0xFFFFu);
+  VirtPtr *outArray = args->r2 ? __GET(VirtPtr *, args->r2) : nullptr;
+
+  std::lock_guard lg(g_program_mtx);
+  if (g_find_apps_buf != 0) {
+    sMemoryManager->DynamicFree(g_find_apps_buf);
+    g_find_apps_buf = 0;
+  }
+  if (!pattern || !*pattern)
+    return 0;
+
+  std::vector<std::string> found;
+  auto scanDir = [&](const std::string &vmDir) {
+    std::string hostDir = VMPath::toHost(vmDir.c_str());
+    std::error_code ec;
+    if (!fs::is_directory(hostDir, ec))
+      return;
+    for (const auto &entry : fs::directory_iterator(
+             hostDir, fs::directory_options::skip_permission_denied, ec)) {
+      if (!entry.is_regular_file(ec))
+        continue;
+      std::string ext = ToLower(entry.path().extension().string());
+      if (ext == ".elf" || ext == ".exe" || ext == ".app" || ext == ".bin") {
+        std::string vm = VMPath::toVM(entry.path().string().c_str());
+        if (!vm.empty() && vm.size() < 0x50)
+          found.push_back(std::move(vm));
+      }
+      if (found.size() >= 3000)
+        break;
+    }
+  };
+
+  std::string patStr(pattern);
+  if (patStr.rfind("\\\\.\\", 0) == 0) {
+    scanDir("A:\\");
+    scanDir("C:\\");
+  } else {
+    scanDir(patStr);
+  }
+
+  if (found.empty())
+    return 0;
+
+  size_t totalBytes = (found.size() + 2) * 0x50;
+  VirtPtr bufVp = 0;
+  if (sMemoryManager->DyanmicAlloc(&bufVp, totalBytes) != ERROR_OK || !bufVp)
+    return 0;
+  char *buf = __GET(char *, bufVp);
+  std::memset(buf, 0, totalBytes);
+  for (size_t i = 0; i < found.size(); ++i) {
+    std::memcpy(buf + i * 0x50, found[i].c_str(), found[i].size() + 1);
+  }
+  g_find_apps_buf = bufVp;
+  if (outArray)
+    *outArray = bufVp;
+  return static_cast<uint32_t>(static_cast<int32_t>(found.size()));
+}
+
+uint32_t FreeFindApplications(SystemServiceArguments *args) {
+  std::lock_guard lg(g_program_mtx);
+  if (g_find_apps_buf != 0) {
+    sMemoryManager->DynamicFree(g_find_apps_buf);
+    g_find_apps_buf = 0;
+  }
   return 0;
 }
 
-// ================================================================
-//  设备 I/O（CreateFile / DeviceIoControl / CloseHandle）
-// ================================================================
+uint32_t GetApplicationInfo(SystemServiceArguments *args) {
+  const char *appPath = args->r0 ? __GET(const char *, args->r0) : nullptr;
+  // uint32_t appType = args->r1;
+  uint8_t *outInfo = args->r2 ? __GET(uint8_t *, args->r2) : nullptr;
+  if (!appPath || !*appPath || !outInfo)
+    return static_cast<uint32_t>(-1);
 
-static std::unordered_map<uint32_t, std::string> g_vdev_table;
-static uint32_t g_next_dev_handle = 1;
+  std::string hostPath = VMPath::toHost(appPath);
+  std::error_code ec;
+  if (!fs::exists(hostPath, ec))
+    return static_cast<uint32_t>(-1);
 
-uint32_t CreateFile(SystemServiceArguments *args) {
-  std::cout << "    +CreateFile_stub name:" << __GET(char *, args->r0) << "\n";
-  g_vdev_table[++g_next_dev_handle] = __GET(char *, args->r0);
-  return g_next_dev_handle;
+  std::memset(outInfo, 0, 0xBE);
+  size_t pathLen = std::min<size_t>(std::strlen(appPath), 0x4F);
+  std::memcpy(outInfo, appPath, pathLen);
+  outInfo[pathLen] = '\0';
+
+  wchar_t appNameW[25]{};
+  ExtractAppDisplayNameW(appPath, appNameW, 25);
+  std::memcpy(outInfo + 0x50, appNameW, sizeof(appNameW));
+  std::memcpy(outInfo + 0x82, appNameW, sizeof(appNameW));
+  return 0;
 }
 
-bool is_factory_mount = false;
-
-// 持久化 FRP 数据存储
-static std::vector<uint8_t> g_frp_data;
-static const char *FRP_PERSIST_PATH = "frp_data.bin";
-
-static void frp_load() {
-  if (!g_frp_data.empty())
-    return;
-  std::ifstream f(FRP_PERSIST_PATH, std::ios::binary | std::ios::ate);
-  if (f.is_open()) {
-    auto sz = f.tellg();
-    f.seekg(0);
-    g_frp_data.resize(sz);
-    f.read((char *)g_frp_data.data(), sz);
-    std::cout << "    +FRP: loaded " << sz << " bytes from disk\n";
-  }
-}
-
-static void frp_save() {
-  if (g_frp_data.empty())
-    return;
-  std::ofstream f(FRP_PERSIST_PATH, std::ios::binary);
-  f.write((char *)g_frp_data.data(), g_frp_data.size());
-  std::cout << "    +FRP: saved " << g_frp_data.size() << " bytes to disk\n";
-}
-
-uint32_t usb_in_cb = 0;
-void (*usb_out_cb)(void *dat, size_t sz) = 0;
-uint32_t DeviceIoControl(SystemServiceArguments *args) {
-  uint32_t handle = args->r0;
-  uint32_t request = args->r1;
-  char *in = __GET(char *, args->r2);
-  uint32_t size = args->r3;
-  char *out = __GET(char *, *__GET(uint32_t *, args->sp + 8));
-  int outlen = *__GET(int *, args->sp + 12);
-  uint32_t *retlen = __GET(uint32_t *, *__GET(int *, args->sp + 16));
-  void *overlapped = __GET(void *, *__GET(int *, args->sp + 20));
-
-  if (g_vdev_table.find(handle) == g_vdev_table.end()) {
-    std::cerr << "    +DeviceIoControl_stub: Invalid handle " << handle << "\n";
+static VirtPtr LoadProgramInternal(const std::string &vmPath, uint16_t flags) {
+  if (vmPath.empty())
     return 0;
-  }
+  std::lock_guard lg(g_program_mtx);
 
-  if (g_vdev_table[handle].ends_with("BAT")) {
-    auto voltage = (uint16_t *)out;
-    memset(voltage, 0, outlen);
-    voltage[5] = 4;    // 0-4 bat level
-    voltage[7] = 0;    // 0: not charging, 1: charging, 2: full
-    voltage[3] = 1000; // a/d value, 10bit, v_ref = 5v, ~3.42v
-    return 1;
-  }
-
-  if (g_vdev_table[handle].ends_with("ARCH")) {
-    // req 258: reboot
-    // req 259: reboot bootloader
-    // req 260: get hardware type (VerA or VerC)
-    auto voltage = (uint32_t *)out;
-    voltage[0] = 0;
-    return 1;
-  }
-
-  if (g_vdev_table[handle].ends_with("FACTORY")) {
-    switch (request) {
-    case 256:
-      // Mount factory partition
-      is_factory_mount = true;
-      std::cout << "    +FRP: factory partition mounted\n";
-      if (retlen)
-        *retlen = 0;
-      return 1;
-
-    case 257:
-      // Unmount factory partition
-      is_factory_mount = false;
-      std::cout << "    +FRP: factory partition unmounted\n";
-      if (retlen)
-        *retlen = 0;
-      return 1;
-
-    case 258: {
-      // Read FRP data
-      std::cout << "    +FRP data read! len:" << outlen << "\n";
-      frp_load();
-
-      memset(out, 0, outlen);
-      if (!g_frp_data.empty()) {
-        uint32_t copy_len =
-            std::min((uint32_t)outlen, (uint32_t)g_frp_data.size());
-        memcpy(out, g_frp_data.data(), copy_len);
-        if (retlen)
-          *retlen = copy_len;
-      } else {
-        // 未设置过 FRP，返回全 0（表示未锁定）
-        if (retlen)
-          *retlen = outlen;
-      }
-      return 1;
-    }
-
-    case 259: {
-      // Write FRP data
-      std::cout << "    +FRP data write! len:" << size << "\n";
-      g_frp_data.resize(size);
-      memcpy(g_frp_data.data(), in, size);
-      frp_save();
-      if (retlen)
-        *retlen = size;
-      return 1;
-    }
-
-    case 260: {
-      // Erase/Clear FRP data
-      std::cout << "    +FRP data erase!\n";
-      g_frp_data.clear();
-      std::remove(FRP_PERSIST_PATH);
-      if (retlen)
-        *retlen = 0;
-      return 1;
-    }
-
-    default:
-      std::cout << "    +FRP: unknown request " << request << "\n";
-      if (out && outlen > 0)
-        memset(out, 0, outlen);
-      if (retlen)
-        *retlen = 0;
-      return 1;
-    }
-  }
-  if (g_vdev_table[handle].ends_with("USB")) {
-    // ── USB Slave (Device) IOCTLs ──
-    // S3C2416 USB Device Controller emulation
-    switch (request) {
-    case 4:
-      // DeviceIoEnable: pull up USB connection, start descriptor handshake
-      std::cout << "    +USB Slave: Enable (connect to host)\n";
-      return 1;
-
-    case 5:
-      // DeviceIoDisable: disconnect / power down
-      std::cout << "    +USB Slave: Disable (disconnect)\n";
-      return 1;
-
-    case 10:
-      // DeviceIoChkwake: check wake/suspend status
-      // Return 1 = awake, 0 = suspended
-      std::cout << "    +USB Slave: ChkWake -> awake\n";
-      return 1;
-
-    case 256: {
-      // Status query: is USB Slave connected to external host (PC)?
-      // Return connection status in output buffer
-      std::cout << "    +USB Slave: Status query -> connected\n";
-      if (out && outlen >= 4) {
-        *(uint32_t *)out = 1; // 1 = connected
-      }
-      if (retlen)
-        *retlen = 4;
-      return 1;
-    }
-
-    case 258:
-      // USBDRV_IO_SET_REVCALLBACK / Bulk Out:
-      // Send data from guest to host PC via named pipe bridge
-      std::cout << "    +USB Slave: Bulk Out " << size << " bytes\n";
-      if (usb_out_cb)
-        usb_out_cb(in, size);
-      return 1;
-
-    case 259:
-      // Set receive callback: guest registers function pointer for
-      // async notification when host PC sends data to device
-      std::cout << "    +USB Slave: Set IN callback -> 0x" << std::hex
-                << (uint32_t)args->r2 << std::dec << "\n";
-      usb_in_cb = args->r2;
-      return 1;
-
-    case 263:
-      // Extended status / capability query
-      return 0;
-
-    default:
-      std::cout << "    +USB Slave: unknown IOCTL " << request << "\n";
-      return 1;
+  for (auto &rec : g_loaded_programs) {
+    if (PathsMatchProgram(vmPath, rec.vm_path)) {
+      rec.ref_count++;
+      uint8_t *p = __GET(uint8_t *, rec.struc_vp);
+      std::memcpy(p + 0x54, &rec.ref_count, 4);
+      return rec.struc_vp;
     }
   }
 
-  if (g_vdev_table[handle].ends_with("USBHOST")) {
-    // ── USB Host (OHCI) IOCTLs ──
-    // S3C2416 OHCI Host Controller emulation
-    switch (request) {
-    case 4:
-      // Enable host controller / root hub power
-      std::cout << "    +USB Host: Enable (power on root hub)\n";
-      return 1;
-
-    case 5:
-      // Disable host controller
-      std::cout << "    +USB Host: Disable\n";
-      return 1;
-
-    case 256: {
-      return 0;
-    }
-
-    case 257: {
-      return 0;
-    }
-
-    case 258: {
-      std::cout << "    +USB Host: SendData " << size << " bytes\n";
-      if (usb_out_cb)
-        usb_out_cb(in, size);
-      return 1;
-    }
-
-    case 259: {
-      std::cout << "    +USB Host: Set receive callback -> 0x" << std::hex
-                << (uint32_t)args->r2 << std::dec << "\n";
-      usb_in_cb = args->r2;
-      return 1;
-    }
-
-    case 260: {
-      // dword_30015318 + 1: status check (sub_300155A8 ? 2 : sub_3001307C)
-      std::cout << "    +USB Host: Extended status check\n";
-      return 1; // device present
-    }
-
-    case 261: {
-      // dword_30015318 + 2: init_usb_host() re-init
-      std::cout << "    +USB Host: Re-init host controller\n";
-      return 1;
-    }
-
-    case 262: {
-      // dword_30015318 + 3: sub_30018E54(1) - set device address
-      std::cout << "    +USB Host: Set device address\n";
-      return 1;
-    }
-
-    case 263: {
-      // dword_30015318 + 4: return *off_30015330 (device address/speed)
-      std::cout << "    +USB Host: Get device speed\n";
-      return 0;
-    }
-
-    default:
-      std::cout << "    +USB Host: unknown IOCTL " << request << "\n";
-      return 1;
-    }
-  }
-  if (g_vdev_table[handle].ends_with("INDICATOR")) {
-    return 1;
-  }
-  std::cout << "    +DeviceIoControl_stub file:" << g_vdev_table[handle]
-            << " request:" << request << " size:" << size << "\n";
-  // 未知设备的默认处理
-  if (out && outlen > 0)
-    memset(out, 0xff, outlen);
-  return 1;
-}
-uint32_t CloseHandle(SystemServiceArguments *args) {
-  uint32_t handle = args->r0;
-  if (handle == 0)
+  std::string hostPath = ResolveLibraryHostPath(vmPath);
+  std::error_code ec;
+  if (!fs::exists(hostPath, ec))
     return 0;
-  std::cout << "    +CloseHandle_stub handle:" << handle << "\n";
-  auto it = g_vdev_table.find(handle);
-  if (it != g_vdev_table.end()) {
-    g_vdev_table.erase(it);
-    return 1;
+
+  VirtPtr strucVp = 0;
+  if (sMemoryManager->DyanmicAlloc(&strucVp, 0x250) != ERROR_OK || !strucVp)
+    return 0;
+
+  uint32_t imageBase = 0;
+  uint32_t entryVa = 0;
+  PEImage pei;
+  if (LoadPEImage(hostPath, pei, VMPath::toHost("A:\\WINDOW\\SYSTEM")) ==
+      ERROR_OK) {
+    imageBase = pei.actualImageBase;
+    entryVa = ExtractPeEntryVa(imageBase);
+  }
+
+  std::wstring wpath = VMPath::utf8_to_wstr(vmPath);
+  VirtPtr pathWVp = 0;
+  size_t wbytes = (wpath.size() + 1) * sizeof(wchar_t);
+  if (sMemoryManager->DyanmicAlloc(&pathWVp, wbytes) == ERROR_OK && pathWVp) {
+    std::memcpy(__GET(void *, pathWVp), wpath.c_str(), wbytes);
+  }
+  VirtPtr exeFdVp = OpenLoaderFileForVmPath(vmPath);
+
+  uint32_t slot = static_cast<uint32_t>(g_loaded_programs.size() + 1);
+  WriteProgramStrucFields(strucVp, vmPath, slot, 1, 0, 1, flags, imageBase,
+                          pathWVp, exeFdVp);
+
+  LoadedProgramRecord rec;
+  rec.struc_vp = strucVp;
+  rec.path_w_vp = pathWVp;
+  rec.exe_fd_vp = exeFdVp;
+  rec.vm_path = vmPath;
+  rec.host_path = hostPath;
+  rec.ref_count = 1;
+  rec.running_count = 0;
+  rec.image_base = imageBase;
+  rec.entry_va = entryVa;
+  rec.flags = flags;
+  g_loaded_programs.push_back(std::move(rec));
+  return strucVp;
+}
+
+uint32_t LoadProgramA(SystemServiceArguments *args) {
+  const char *vmPath = args->r0 ? __GET(const char *, args->r0) : nullptr;
+  uint16_t flags = static_cast<uint16_t>(args->r1 & 0xFFFFu);
+  if (!vmPath || !*vmPath)
+    return 0;
+  return LoadProgramInternal(vmPath, flags);
+}
+
+uint32_t LoadProgramW(SystemServiceArguments *args) {
+  const wchar_t *vmPathW =
+      args->r0 ? __GET(const wchar_t *, args->r0) : nullptr;
+  uint16_t flags = static_cast<uint16_t>(args->r1 & 0xFFFFu);
+  if (!vmPathW || !*vmPathW)
+    return 0;
+  return LoadProgramInternal(VMPath::wstr_to_utf8(std::wstring(vmPathW)),
+                             flags);
+}
+
+uint32_t FreeProgram(SystemServiceArguments *args) {
+  VirtPtr progVp = args->r0;
+  if (!progVp)
+    return 0;
+  std::lock_guard lg(g_program_mtx);
+  for (auto it = g_loaded_programs.begin(); it != g_loaded_programs.end();
+       ++it) {
+    if (it->struc_vp == progVp) {
+      if (it->ref_count > 0)
+        it->ref_count--;
+      uint8_t *p = __GET(uint8_t *, progVp);
+      std::memcpy(p + 0x54, &it->ref_count, 4);
+      if (it->ref_count == 0 && it->running_count == 0) {
+        if (it->exe_fd_vp)
+          CloseLoaderFile(it->exe_fd_vp);
+        if (it->path_w_vp)
+          sMemoryManager->DynamicFree(it->path_w_vp);
+        sMemoryManager->DynamicFree(it->struc_vp);
+        g_loaded_programs.erase(it);
+      }
+      break;
+    }
   }
   return 0;
+}
+
+static uint32_t ExecuteProgramInternal(VirtPtr progVp, uint32_t arg1,
+                                       uint32_t arg2, uint32_t arg3) {
+  if (!progVp)
+    return static_cast<uint32_t>(-1);
+
+  uint32_t entryVa = 0;
+  uint32_t imageBase = 0;
+  {
+    std::lock_guard lg(g_program_mtx);
+    auto it = std::find_if(
+        g_loaded_programs.begin(), g_loaded_programs.end(),
+        [progVp](const LoadedProgramRecord &r) { return r.struc_vp == progVp; });
+    if (it == g_loaded_programs.end()) {
+      if (progVp == g_program_struc)
+        return 0;
+      return static_cast<uint32_t>(-1);
+    }
+    it->running_count++;
+    uint8_t *p = __GET(uint8_t *, progVp);
+    std::memcpy(p + 0x58, &it->running_count, 4);
+    entryVa = it->entry_va;
+    imageBase = it->image_base;
+  }
+
+  uint32_t exitCode = 0;
+  if (entryVa != 0) {
+    auto *worker = new Thread(0, 0, THREAD_PRIORITY_NORMAL, 0x10000, true);
+    worker->ExecuteCustomCode(entryVa, imageBase, arg1, arg2, arg3);
+    uc_reg_read(worker->engine(), UC_ARM_REG_R0, &exitCode);
+    delete worker;
+  }
+
+  {
+    std::lock_guard lg(g_program_mtx);
+    for (auto &rec : g_loaded_programs) {
+      if (rec.struc_vp == progVp && rec.running_count > 0) {
+        rec.running_count--;
+        uint8_t *p = __GET(uint8_t *, progVp);
+        std::memcpy(p + 0x58, &rec.running_count, 4);
+        break;
+      }
+    }
+  }
+  return exitCode;
+}
+
+uint32_t ExecuteProgram(SystemServiceArguments *args) {
+  return ExecuteProgramInternal(args->r0, args->r1, args->r2, args->r3);
+}
+
+uint32_t RunApplicationA(SystemServiceArguments *args) {
+  const char *vmPath = args->r0 ? __GET(const char *, args->r0) : nullptr;
+  if (!vmPath || !*vmPath)
+    return static_cast<uint32_t>(-1);
+  VirtPtr progVp = LoadProgramInternal(vmPath, 0);
+  if (!progVp)
+    return static_cast<uint32_t>(-1);
+  uint32_t res = ExecuteProgramInternal(progVp, args->r1, args->r2, args->r3);
+  SystemServiceArguments freeArgs{};
+  freeArgs.r0 = progVp;
+  FreeProgram(&freeArgs);
+  return res;
+}
+
+uint32_t RunApplicationW(SystemServiceArguments *args) {
+  const wchar_t *vmPathW =
+      args->r0 ? __GET(const wchar_t *, args->r0) : nullptr;
+  if (!vmPathW || !*vmPathW)
+    return static_cast<uint32_t>(-1);
+  std::string vmPath = VMPath::wstr_to_utf8(std::wstring(vmPathW));
+  VirtPtr progVp = LoadProgramInternal(vmPath, 0);
+  if (!progVp)
+    return static_cast<uint32_t>(-1);
+  uint32_t res = ExecuteProgramInternal(progVp, args->r1, args->r2, args->r3);
+  SystemServiceArguments freeArgs{};
+  freeArgs.r0 = progVp;
+  FreeProgram(&freeArgs);
+  return res;
 }
 
 // ================================================================
@@ -1203,6 +1876,37 @@ uint32_t _CloseFile(SystemServiceArguments *args) {
     VFileSystem::instance().close(stream->cart);
   sMemoryManager->DynamicFree(args->r0);
   return 0;
+}
+
+static VirtPtr OpenLoaderFileForVmPath(const std::string &vmPath) {
+  if (vmPath.empty())
+    return 0;
+  uint32_t cart = VFileSystem::instance().open(vmPath.c_str(), "rb");
+  if (!cart)
+    return 0;
+  VirtPtr vp = 0;
+  if (sMemoryManager->DyanmicAlloc(&vp, sizeof(loader_file_descriptor_t)) !=
+          ERROR_OK ||
+      !vp) {
+    VFileSystem::instance().close(cart);
+    return 0;
+  }
+  loader_file_descriptor_t *fd = __GET(loader_file_descriptor_t *, vp);
+  std::memset(fd, 0, sizeof(loader_file_descriptor_t));
+  fd->cart = cart;
+  fd->size = VFileSystem::instance().filesize(cart);
+  return vp;
+}
+
+static void CloseLoaderFile(VirtPtr fdVp) {
+  if (!fdVp)
+    return;
+  loader_file_descriptor_t *stream = __GET(loader_file_descriptor_t *, fdVp);
+  if (stream) {
+    if (!stream->parent_fd && stream->cart)
+      VFileSystem::instance().close(stream->cart);
+  }
+  sMemoryManager->DynamicFree(fdVp);
 }
 
 enum sys_seek_whence_e {
@@ -1658,6 +2362,471 @@ uint32_t ClearClipBoard(SystemServiceArguments *args) {
 uint32_t GetClipBoardTextLength(SystemServiceArguments *args) {
   std::lock_guard lg(g_clipboard_mtx);
   return static_cast<uint32_t>(g_clipboard_text.size());
+}
+
+// ================================================================
+//  目录 / INI 操作
+// ================================================================
+
+static std::string TrimIniStr(std::string s) {
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front())))
+    s.erase(s.begin());
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back())))
+    s.pop_back();
+  return s;
+}
+
+static bool EqualsIgnoreCaseAscii(const std::string &a, const std::string &b) {
+  if (a.size() != b.size())
+    return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (std::tolower(static_cast<unsigned char>(a[i])) !=
+        std::tolower(static_cast<unsigned char>(b[i])))
+      return false;
+  }
+  return true;
+}
+
+uint32_t _GetSystemDirectory(SystemServiceArguments *args) {
+  char *buf = args->r0 ? __GET(char *, args->r0) : nullptr;
+  uint32_t size = args->r1;
+  static constexpr const char kSysDir[] = "C:\\SYSTEM\\";
+  static constexpr size_t kLen = sizeof(kSysDir) - 1;
+  if (!buf || size == 0)
+    return 0;
+  buf[0] = '\0';
+  if (size <= kLen)
+    return 0;
+  try {
+    fs::create_directories(VMPath::toHost(kSysDir));
+  } catch (...) {
+  }
+  std::memcpy(buf, kSysDir, kLen + 1);
+  return static_cast<uint32_t>(kLen);
+}
+
+uint32_t _GetTempPath(SystemServiceArguments *args) {
+  // ROM 0x3003A484: r0 = nBufferLength, r1 = lpBuffer
+  uint32_t size = args->r0;
+  char *buf = args->r1 ? __GET(char *, args->r1) : nullptr;
+  static constexpr const char kTempDir[] = "C:\\TEMP\\";
+  static constexpr size_t kLen = sizeof(kTempDir) - 1;
+  if (!buf || size == 0)
+    return 0;
+  buf[0] = '\0';
+  if (size <= kLen)
+    return 0;
+  try {
+    fs::create_directories(VMPath::toHost(kTempDir));
+  } catch (...) {
+  }
+  std::memcpy(buf, kTempDir, kLen + 1);
+  return static_cast<uint32_t>(kLen);
+}
+
+uint32_t _GetPrivateProfileInt(SystemServiceArguments *args) {
+  VMPath::init();
+  const char *appName = args->r0 ? __GET(const char *, args->r0) : nullptr;
+  const char *keyName = args->r1 ? __GET(const char *, args->r1) : nullptr;
+  int32_t defVal = static_cast<int32_t>(args->r2);
+  const char *filename = args->r3 ? __GET(const char *, args->r3) : nullptr;
+  if (!filename || !*filename)
+    return static_cast<uint32_t>(defVal);
+
+  std::string hostPath = VMPath::toHost(filename);
+  std::ifstream inFile(hostPath, std::ios::binary);
+  if (!inFile.is_open())
+    return static_cast<uint32_t>(defVal);
+
+  std::string section = appName ? TrimIniStr(appName) : std::string();
+  std::string key = keyName ? TrimIniStr(keyName) : std::string();
+  bool inSection = section.empty();
+  std::string foundVal;
+  std::string line;
+  while (std::getline(inFile, line)) {
+    std::string l = TrimIniStr(std::move(line));
+    if (l.empty() || l.front() == ';' || l.front() == '#')
+      continue;
+    if (l.front() == '[' && l.back() == ']') {
+      std::string name = TrimIniStr(l.substr(1, l.size() - 2));
+      inSection = EqualsIgnoreCaseAscii(name, section);
+      continue;
+    }
+    if (inSection) {
+      size_t eq = l.find('=');
+      if (eq != std::string::npos) {
+        std::string k = TrimIniStr(l.substr(0, eq));
+        if (EqualsIgnoreCaseAscii(k, key)) {
+          foundVal = TrimIniStr(l.substr(eq + 1));
+          break;
+        }
+      }
+    }
+  }
+  if (foundVal.empty())
+    return static_cast<uint32_t>(defVal);
+
+  char *endPtr = nullptr;
+  long parsed = 0;
+  if (foundVal.size() >= 2 && foundVal[0] == '0' &&
+      (foundVal[1] == 'x' || foundVal[1] == 'X')) {
+    parsed = static_cast<long>(std::strtoul(foundVal.c_str() + 2, &endPtr, 16));
+  } else {
+    parsed = std::strtol(foundVal.c_str(), &endPtr, 10);
+  }
+  if (endPtr == foundVal.c_str() ||
+      (foundVal.size() >= 2 && foundVal[0] == '0' &&
+       (foundVal[1] == 'x' || foundVal[1] == 'X') &&
+       endPtr == foundVal.c_str() + 2)) {
+    return static_cast<uint32_t>(defVal);
+  }
+  return static_cast<uint32_t>(static_cast<int32_t>(parsed));
+}
+
+uint32_t _WritePrivateProfileString(SystemServiceArguments *args) {
+  VMPath::init();
+  const char *appName = args->r0 ? __GET(const char *, args->r0) : nullptr;
+  const char *keyName = args->r1 ? __GET(const char *, args->r1) : nullptr;
+  const char *stringToWrite = args->r2 ? __GET(const char *, args->r2) : nullptr;
+  const char *filename = args->r3 ? __GET(const char *, args->r3) : nullptr;
+
+  if (!filename || !*filename || !appName)
+    return 0;
+
+  std::string hostPath = VMPath::toHost(filename);
+  if (hostPath.empty())
+    return 0;
+
+  try {
+    std::vector<std::string> lines;
+    {
+      std::ifstream inFile(hostPath, std::ios::binary);
+      if (inFile.is_open()) {
+        std::string line;
+        while (std::getline(inFile, line)) {
+          if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+          lines.push_back(std::move(line));
+        }
+      }
+    }
+
+    std::string targetSec = TrimIniStr(appName);
+    std::string targetKey = keyName ? TrimIniStr(keyName) : std::string();
+    int sectionStartLine = -1, keyLine = -1, sectionEndLine = -1;
+    bool inSec = false;
+
+    for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
+      std::string trimmed = TrimIniStr(lines[i]);
+      if (trimmed.empty() || trimmed[0] == ';' || trimmed[0] == '#')
+        continue;
+      if (trimmed.front() == '[' && trimmed.back() == ']') {
+        std::string curSec = TrimIniStr(trimmed.substr(1, trimmed.size() - 2));
+        if (inSec) {
+          sectionEndLine = i;
+          inSec = false;
+        }
+        if (EqualsIgnoreCaseAscii(curSec, targetSec)) {
+          sectionStartLine = i;
+          inSec = true;
+        }
+      } else if (inSec && keyName) {
+        size_t eq = trimmed.find('=');
+        if (eq != std::string::npos) {
+          std::string curKey = TrimIniStr(trimmed.substr(0, eq));
+          if (EqualsIgnoreCaseAscii(curKey, targetKey))
+            keyLine = i;
+        }
+      }
+    }
+    if (inSec)
+      sectionEndLine = static_cast<int>(lines.size());
+
+    if (!keyName && !stringToWrite) {
+      if (sectionStartLine != -1)
+        lines.erase(lines.begin() + sectionStartLine,
+                    lines.begin() + sectionEndLine);
+    } else if (keyName && !stringToWrite) {
+      if (keyLine != -1)
+        lines.erase(lines.begin() + keyLine);
+    } else if (keyName && stringToWrite) {
+      std::string newPair = std::string(keyName) + "=" + std::string(stringToWrite);
+      if (keyLine != -1) {
+        lines[keyLine] = std::move(newPair);
+      } else if (sectionStartLine != -1) {
+        lines.insert(lines.begin() + sectionEndLine, std::move(newPair));
+      } else {
+        if (!lines.empty() && !lines.back().empty())
+          lines.emplace_back();
+        lines.push_back("[" + std::string(appName) + "]");
+        lines.push_back(std::move(newPair));
+      }
+    } else {
+      return 0;
+    }
+
+    VMPath::ensureParentDirs(hostPath);
+    std::ofstream outFile(hostPath, std::ios::binary | std::ios::trunc);
+    if (!outFile.is_open())
+      return 0;
+    for (const auto &l : lines)
+      outFile << l << "\r\n";
+    return outFile.good() ? 1u : 0u;
+  } catch (...) {
+    return 0;
+  }
+}
+
+// ================================================================
+//  运行时 / 状态 / 简繁转换
+// ================================================================
+
+uint32_t LockSystem(SystemServiceArguments *args) {
+  g_sys_lock_count.fetch_add(1);
+  return 0;
+}
+
+uint32_t UnlockSystem(SystemServiceArguments *args) {
+  uint16_t cur = g_sys_lock_count.load();
+  while (cur > 0 && !g_sys_lock_count.compare_exchange_weak(cur, cur - 1)) {
+  }
+  return 0;
+}
+
+uint32_t SetShiftState(SystemServiceArguments *args) {
+  uint16_t next = static_cast<uint16_t>(args->r0 & 0xFFFFu);
+  return static_cast<uint32_t>(g_shift_state.exchange(next));
+}
+
+uint32_t SetCapsState(SystemServiceArguments *args) {
+  uint16_t next = static_cast<uint16_t>(args->r0 & 0xFFFFu);
+  return static_cast<uint32_t>(g_caps_state.exchange(next));
+}
+
+uint32_t GetShiftState(SystemServiceArguments *args) {
+  return static_cast<uint32_t>(g_shift_state.load());
+}
+
+uint32_t GetCapsState(SystemServiceArguments *args) {
+  return static_cast<uint32_t>(g_caps_state.load());
+}
+
+uint32_t StrToNumeric(SystemServiceArguments *args) {
+  // ROM 0x3007AD60 returns 0
+  return 0;
+}
+
+uint32_t _GetDriverType(SystemServiceArguments *args) {
+  const char *drivePath = args->r0 ? __GET(const char *, args->r0) : nullptr;
+  if (!drivePath || !std::isalpha(static_cast<unsigned char>(drivePath[0])))
+    return static_cast<uint32_t>(-1);
+  char d = static_cast<char>(std::toupper(static_cast<unsigned char>(drivePath[0])));
+  if (d == 'A' || d == 'C')
+    return 3; // DRIVE_FIXED (NAND / NOR Flash)
+  if (VMPath::isDriveAvailable(d))
+    return 2; // DRIVE_REMOVABLE (SD / MMC / CF)
+  return static_cast<uint32_t>(-1);
+}
+
+uint32_t FormatMessage(SystemServiceArguments *args) {
+  uint32_t dwFlags = args->r0;
+  VirtPtr lpSourceVp = args->r1;
+  uint32_t dwMessageId = args->r2;
+  // uint32_t dwLanguageId = args->r3;
+  VirtPtr lpBufferVp = *__GET(VirtPtr *, args->sp + 8);
+  uint32_t nSize = *__GET(uint32_t *, args->sp + 12);
+  VirtPtr argumentsVp = *__GET(VirtPtr *, args->sp + 16);
+
+  if (!lpBufferVp)
+    return 0;
+
+  std::wstring msg;
+  if ((dwFlags & 0x0400u) != 0 && lpSourceVp != 0) { // FORMAT_MESSAGE_FROM_STRING
+    const wchar_t *src = __GET(const wchar_t *, lpSourceVp);
+    if ((dwFlags & 0x0200u) != 0 || !argumentsVp) { // IGNORE_INSERTS
+      msg = src;
+    } else {
+      const uint32_t *argArr = __GET(const uint32_t *, argumentsVp);
+      for (const wchar_t *p = src; *p; ++p) {
+        if (*p == L'%' && p[1] >= L'1' && p[1] <= L'9') {
+          uint32_t idx = static_cast<uint32_t>(p[1] - L'1');
+          uint32_t val = argArr[idx];
+          if (val != 0 && sMemoryManager->isVAddrAllocated(val)) {
+            const wchar_t *sarg = __GET(const wchar_t *, val);
+            msg += sarg;
+          } else {
+            msg += VMPath::utf8_to_wstr(std::to_string(val));
+          }
+          ++p;
+        } else {
+          msg.push_back(*p);
+        }
+      }
+    }
+  } else if ((dwFlags & 0x1000u) != 0) { // FORMAT_MESSAGE_FROM_SYSTEM
+    const char *text = "Unknown error";
+    char buf[64]{};
+    switch (dwMessageId) {
+    case 0:
+      text = "The operation completed successfully.";
+      break;
+    case 2:
+      text = "The system cannot find the file specified.";
+      break;
+    case 3:
+      text = "The system cannot find the path specified.";
+      break;
+    case 5:
+      text = "Access is denied.";
+      break;
+    case 6:
+      text = "The handle is invalid.";
+      break;
+    case 8:
+      text = "Not enough memory resources are available.";
+      break;
+    case 87:
+      text = "The parameter is incorrect.";
+      break;
+    case 183:
+      text = "Cannot create a file when that file already exists.";
+      break;
+    default:
+      std::snprintf(buf, sizeof(buf), "System error 0x%X", dwMessageId);
+      text = buf;
+      break;
+    }
+    msg = VMPath::utf8_to_wstr(text);
+  } else {
+    return 0;
+  }
+
+  if ((dwFlags & 0x0100u) != 0) { // FORMAT_MESSAGE_ALLOCATE_BUFFER
+    size_t capChars = std::max<size_t>(msg.size() + 1, nSize);
+    VirtPtr outVp = 0;
+    if (sMemoryManager->DyanmicAlloc(&outVp, capChars * sizeof(wchar_t)) !=
+            ERROR_OK ||
+        !outVp) {
+      return 0;
+    }
+    wchar_t *outPtr = __GET(wchar_t *, outVp);
+    std::memcpy(outPtr, msg.c_str(), (msg.size() + 1) * sizeof(wchar_t));
+    *__GET(VirtPtr *, lpBufferVp) = outVp;
+    return static_cast<uint32_t>(msg.size());
+  }
+
+  if (nSize == 0)
+    return 0;
+  wchar_t *outBuf = __GET(wchar_t *, lpBufferVp);
+  size_t copyLen = std::min<size_t>(msg.size(), nSize - 1);
+  if (copyLen > 0)
+    std::memcpy(outBuf, msg.data(), copyLen * sizeof(wchar_t));
+  outBuf[copyLen] = L'\0';
+  return static_cast<uint32_t>(copyLen);
+}
+
+namespace {
+struct TradSimpPair {
+  uint16_t trad;
+  uint16_t simp;
+};
+constexpr TradSimpPair kTradSimpTable[] = {
+    {0x4E1F, 0x4E22}, {0x4E26, 0x5E76}, {0x4E82, 0x4E71}, {0x4E9E, 0x4E9A},
+    {0x500B, 0x4E2A}, {0x5011, 0x4EEC}, {0x5049, 0x4F1F}, {0x50B3, 0x4F20},
+    {0x50B7, 0x4F24}, {0x50C5, 0x4EC5}, {0x50E7, 0x50E7}, {0x5104, 0x4EBF},
+    {0x512A, 0x4F18}, {0x5149, 0x5149}, {0x5152, 0x513F}, {0x5169, 0x4E24},
+    {0x5177, 0x5177}, {0x5178, 0x5178}, {0x518A, 0x518C}, {0x51AA, 0x5E42},
+    {0x51CD, 0x51BB}, {0x5283, 0x5212}, {0x529B, 0x529B}, {0x529F, 0x529F},
+    {0x52D5, 0x52A8}, {0x52D9, 0x52A1}, {0x52DE, 0x52B3}, {0x52E2, 0x52BF},
+    {0x5340, 0x533A}, {0x5354, 0x534F}, {0x5377, 0x5377}, {0x539F, 0x539F},
+    {0x53C3, 0x53C2}, {0x53E3, 0x53E3}, {0x53E5, 0x53E5}, {0x5408, 0x5408},
+    {0x554F, 0x95EE}, {0x555F, 0x542F}, {0x559C, 0x559C}, {0x55AE, 0x5355},
+    {0x5617, 0x5C1D}, {0x5668, 0x5668}, {0x56B4, 0x4E25}, {0x570B, 0x56FD},
+    {0x5716, 0x56FE}, {0x5718, 0x56E2}, {0x5730, 0x5730}, {0x5831, 0x62A5},
+    {0x5834, 0x573A}, {0x589E, 0x589E}, {0x58D3, 0x538B}, {0x58DE, 0x574F},
+    {0x5922, 0x68A6}, {0x5927, 0x5927}, {0x5931, 0x5931}, {0x596E, 0x594B},
+    {0x5B78, 0x5B66}, {0x5B89, 0x5B89}, {0x5B8C, 0x5B8C}, {0x5B9A, 0x5B9A},
+    {0x5BE6, 0x5B9E}, {0x5BEB, 0x5199}, {0x5C07, 0x5C06}, {0x5C08, 0x4E13},
+    {0x5C0D, 0x5BF9}, {0x5C0E, 0x5BFC}, {0x5C64, 0x5C42}, {0x5CA1, 0x5188},
+    {0x5CB3, 0x5CB3}, {0x5D8B, 0x5C9B}, {0x5DEE, 0x5DEE}, {0x5E2B, 0x5E08},
+    {0x5E36, 0x5E26}, {0x5E6B, 0x5E2E}, {0x5E7E, 0x51E0}, {0x5EE3, 0x5E7F},
+    {0x5F35, 0x5F20}, {0x5F37, 0x5F3A}, {0x5F48, 0x5F39}, {0x5F8C, 0x540E},
+    {0x5FA9, 0x590D}, {0x5FB9, 0x5F7B}, {0x5FC3, 0x5FC3}, {0x5FFD, 0x5FFD},
+    {0x601D, 0x601D}, {0x6027, 0x6027}, {0x610F, 0x610F}, {0x611B, 0x7231},
+    {0x61C9, 0x5E94}, {0x6210, 0x6210}, {0x6230, 0x6218}, {0x624B, 0x624B},
+    {0x6280, 0x6280}, {0x62DB, 0x62DB}, {0x6307, 0x6307}, {0x6377, 0x6377},
+    {0x640D, 0x635F}, {0x64DA, 0x636E}, {0x64FA, 0x6446}, {0x6539, 0x6539},
+    {0x6578, 0x6570}, {0x6587, 0x6587}, {0x65B0, 0x65B0}, {0x65B9, 0x65B9},
+    {0x6613, 0x6613}, {0x6642, 0x65F6}, {0x66F8, 0x4E66}, {0x6703, 0x4F1A},
+    {0x6708, 0x6708}, {0x6709, 0x6709}, {0x672C, 0x672C}, {0x6771, 0x4E1C},
+    {0x689D, 0x6761}, {0x696D, 0x4E1A}, {0x69CB, 0x6784}, {0x6A02, 0x4E50},
+    {0x6A19, 0x6807}, {0x6A23, 0x6837}, {0x6A5F, 0x673A}, {0x6B0A, 0x6743},
+    {0x6B77, 0x5386}, {0x6B78, 0x5F52}, {0x6C23, 0x6C14}, {0x6C7A, 0x51B3},
+    {0x6E2C, 0x6D4B}, {0x6E96, 0x51C6}, {0x6EFF, 0x6EE1}, {0x7063, 0x6E7E},
+    {0x70BA, 0x4E3A}, {0x7121, 0x65E0}, {0x71B1, 0x70ED}, {0x722D, 0x4E89},
+    {0x7368, 0x72EC}, {0x73FE, 0x73B0}, {0x7406, 0x7406}, {0x7522, 0x4EA7},
+    {0x756B, 0x753B}, {0x7570, 0x5F02}, {0x767C, 0x53D1}, {0x76E3, 0x76D1},
+    {0x76EE, 0x76EE}, {0x770B, 0x770B}, {0x771F, 0x771F}, {0x78BA, 0x786E},
+    {0x7A2E, 0x79CD}, {0x7A31, 0x79F0}, {0x7A7A, 0x7A7A}, {0x7AEF, 0x7AEF},
+    {0x7B26, 0x7B26}, {0x7B46, 0x7B14}, {0x7B49, 0x7B49}, {0x7B97, 0x7B97},
+    {0x7C21, 0x7B80}, {0x7C3D, 0x7B7E}, {0x7D00, 0x7EAA}, {0x7D22, 0x7D22},
+    {0x7D42, 0x7EC8}, {0x7D44, 0x7EC4}, {0x7D50, 0x7ED3}, {0x7D61, 0x7EDC},
+    {0x7D71, 0x7EDF}, {0x7D93, 0x7ECF}, {0x7DB2, 0x7F51}, {0x7DDA, 0x7EBF},
+    {0x7E3D, 0x603B}, {0x7E8C, 0x7EED}, {0x7FA9, 0x4E49}, {0x7FD2, 0x4E60},
+    {0x806F, 0x8054}, {0x807D, 0x542C}, {0x8166, 0x8111}, {0x8207, 0x4E0E},
+    {0x821F, 0x821F}, {0x842C, 0x4E07}, {0x8449, 0x53F6}, {0x8655, 0x5904},
+    {0x865F, 0x53F7}, {0x884C, 0x884C}, {0x8853, 0x672F}, {0x8868, 0x8868},
+    {0x88FD, 0x5236}, {0x898B, 0x89C1}, {0x898F, 0x89C4}, {0x8996, 0x89C6},
+    {0x89BA, 0x89C9}, {0x89C0, 0x89C2}, {0x89E3, 0x89E3}, {0x8A08, 0x8BA1},
+    {0x8A0A, 0x8BAF}, {0x8A18, 0x8BB0}, {0x8A2D, 0x8BBE}, {0x8A5E, 0x8BCD},
+    {0x8A66, 0x8BD5}, {0x8A71, 0x8BDD}, {0x8A8D, 0x8BA4}, {0x8A9E, 0x8BED},
+    {0x8AAA, 0x8BF4}, {0x8AB0, 0x8C01}, {0x8ABF, 0x8C03}, {0x8AC7, 0x8C08},
+    {0x8ACB, 0x8BF7}, {0x8B49, 0x8BC1}, {0x8B58, 0x8BC6}, {0x8B80, 0x8BFB},
+    {0x8B8A, 0x53D8}, {0x8C93, 0x732B}, {0x8CC7, 0x8D44}, {0x8CE3, 0x5356},
+    {0x8CB7, 0x4E70}, {0x8CC8, 0x8D3E}, {0x8CCD, 0x8D3C}, {0x8D0F, 0x8D62},
+    {0x8D77, 0x8D77}, {0x8ECA, 0x8F66}, {0x8EDF, 0x8F6F}, {0x8F49, 0x8F6C},
+    {0x8F9B, 0x8F9B}, {0x9019, 0x8FD9}, {0x9023, 0x8FDE}, {0x9032, 0x8FDB},
+    {0x904E, 0x8FC7}, {0x9054, 0x8FBE}, {0x9078, 0x9009}, {0x9084, 0x8FD8},
+    {0x908A, 0x8FB9}, {0x9109, 0x4E61}, {0x91D1, 0x91D1}, {0x9280, 0x94F6},
+    {0x932F, 0x9519}, {0x937E, 0x949F}, {0x9435, 0x94C1}, {0x9577, 0x957F},
+    {0x9580, 0x95E8}, {0x958B, 0x5F00}, {0x9593, 0x95F4}, {0x95DC, 0x5173},
+    {0x9632, 0x9632}, {0x969B, 0x9645}, {0x96AA, 0x9669}, {0x96C6, 0x96C6},
+    {0x96D9, 0x53CC}, {0x96E3, 0x96BE}, {0x96F2, 0x4E91}, {0x96FB, 0x7535},
+    {0x9762, 0x9762}, {0x97FF, 0x54CD}, {0x9801, 0x9875}, {0x9805, 0x9879},
+    {0x982D, 0x5934}, {0x984C, 0x9898}, {0x985E, 0x7C7B}, {0x98A8, 0x98CE},
+    {0x98DB, 0x98DE}, {0x99AC, 0x9A6C}, {0x9AD4, 0x4F53}, {0x9B5A, 0x9C7C},
+    {0x9CE5, 0x9E1F}, {0x9EBB, 0x9EBB}, {0x9EC3, 0x9EC4}, {0x9EDE, 0x70B9},
+    {0x9F8D, 0x9F99}, {0x9F9C, 0x9F9F},
+};
+} // namespace
+
+uint32_t Tradional2Simple(SystemServiceArguments *args) {
+  uint16_t ch = static_cast<uint16_t>(args->r0 & 0xFFFFu);
+  if (ch == 0 || ch == 0x5671u || ch < 0x100u)
+    return static_cast<uint32_t>(ch);
+  for (const auto &entry : kTradSimpTable) {
+    if (entry.trad == ch)
+      return static_cast<uint32_t>(entry.simp);
+  }
+  return static_cast<uint32_t>(ch);
+}
+
+uint32_t Simple2Tradional(SystemServiceArguments *args) {
+  uint16_t ch = static_cast<uint16_t>(args->r0 & 0xFFFFu);
+  uint16_t *outBuf = args->r1 ? __GET(uint16_t *, args->r1) : nullptr;
+  if (ch < 0x100u)
+    return 0;
+  uint16_t count = 0;
+  for (const auto &entry : kTradSimpTable) {
+    if (entry.simp == ch && entry.trad != entry.simp) {
+      if (outBuf)
+        outBuf[count] = entry.trad;
+      ++count;
+    }
+  }
+  if (outBuf)
+    outBuf[count] = 0;
+  return static_cast<uint32_t>(count);
 }
 
 // ================================================================

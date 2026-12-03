@@ -90,8 +90,10 @@ The kernel SWI handler (`0x3007E41C`) routes across **two** separate service tab
 
 | Service Table | ROM Address | Entries | Non-Stub in ROM | No-op Stub (`bx lr` / `mov r0,#C; bx lr`) | PrimU2 Coverage |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| **SDKLIB (`0x10000..0x102E5`)** | `0x3007F45C` | 742 | 321 | 421 | **222** registered (**209** `HANDLE_IMPLEMENTED`, **13** `HANDLE_NAMEONLY`) |
-| **KRNLLIB (`0x20000..0x20067`)** | `0x3007FFF4` | 104 | 42 | 62 | Planned extension (key non-stubs: `FTL_*`, `nand_*`, `FillTransRect`, `FloodFillWithRegion`, `GetFreeMemory`, `ResetSystem`, `GetBatteryValue`) |
+| **SDKLIB (`0x10000..0x102E5`)** | `0x3007F45C` | 742 | 321 | 421 | **313** `HANDLE_IMPLEMENTED` (**296 / 321 = 92.2%** of ROM non-stubs, `0` placeholders) |
+| **KRNLLIB (`0x20000..0x20067`)** | `0x3007FFF4` | 104 | 42 | 62 | **104 / 104 (100.0%)** wired (**42 / 42** real handlers + 62 ROM-matching stubs in [svc_krnl.cpp](file:///home/antigravity/telecomadm1145/PrimeU2/PrimU/svc_krnl.cpp)) |
+
+> Combined: **417 / 846** total SVCs dispatched across `SDKLIB` + `KRNLLIB`, covering **338 / 363 (93.1%)** of all non-stub services in `PRIME_OS.ROM`.
 
 ---
 
@@ -106,4 +108,4 @@ The kernel SWI handler (`0x3007E41C`) routes across **two** separate service tab
    - `_getdiskchar` maps `0 -> 'C'`, `1 -> 'A'`, `2 -> 'B'`, `>=3 -> 'A' + disk`.
    - `__lseeki64` (`0x3007AAA8`) and `__truncate` (`0x3007AADC`) use unaligned register packing `r0=fd, r1=lo32, r2=hi32 (, r3=origin)` and return 64-bit results in `(r0, r1)`.
 5. **Time Units**: `Delay(r0)` (`0x3001A4F8`) sleeps `r0 * 10` ms.
-6. **`armfir.elf` Runtime Surface**: `armfir.elf` directly `BL`-calls **78** unique `SDKLIB` SVCs (`0` direct `0x20000` SWIs). **66 / 78 (84.6%)** are `HANDLE_IMPLEMENTED` in [Services.cpp](file:///home/antigravity/telecomadm1145/PrimeU2/PrimU/Services.cpp), with the remaining 12 (`DeviceIoControl`, `CreateFile`, `CloseHandle`, `SetSystemVariable`, `GetMasterIDInfo`, `ProgramIsRunningW`, `_WritePrivateProfileString`, `Interrupt*`, `SysPowerOff`, `BatteryLowCheck`) already wired as `HANDLE_NAMEONLY` hooks ready for follow-up HLE work.
+6. **`armfir.elf` Runtime Surface**: `armfir.elf` directly `BL`-calls **78** unique `SDKLIB` SVCs (`0` direct `0x20000` SWIs). All **78 / 78 (100.0%)** are now `HANDLE_IMPLEMENTED` in [Services.cpp](file:///home/antigravity/telecomadm1145/PrimeU2/PrimU/Services.cpp), with built-in drivers and virtual ROM device I/O implemented in [svc_devices.cpp](file:///home/antigravity/telecomadm1145/PrimeU2/PrimU/svc_devices.cpp).

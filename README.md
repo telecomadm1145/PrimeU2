@@ -176,9 +176,11 @@ PrimeU2/
 │   ├── SvcDispatcher.cpp/h          # UC_HOOK_INTR SVC 分发器
 │   ├── Services.cpp/h, handlers.h, Marshal.h, interrupts.h
 │   ├── svc_common.cpp/h             # VMPath 与 VFileSystem 基础设施
+│   ├── svc_devices.cpp              # Win32 设备文件 I/O、16 个内置驱动与 Master 标识
 │   ├── svc_filesystem.cpp           # 文件 I/O、POSIX I/O、目录、磁盘、INI、通配符查找
-│   ├── svc_gdi.cpp                  # 2D GDI 绘图、笔刷、区域裁剪与位图/屏幕缓冲
-│   ├── svc_system.cpp               # LCD、堆、时间、编码、模块/PE、事件、剪贴板
+│   ├── svc_gdi.cpp                  # 2D GDI 绘图、虚拟 LCD、文字/字体渲染与光标/图标
+│   ├── svc_krnl.cpp                 # KRNLLIB (0x20000..0x20067) 内核扩展服务（FTL/NAND/TAD）
+│   ├── svc_system.cpp               # 系统变量、编码、PE/模块、中断/电源、事件、剪贴板
 │   ├── svc_thread.cpp               # 线程与同步原语 handler
 │   ├── FaultHandler.cpp/h           # 内存故障捕获与 Capstone 反汇编/调用栈回溯
 │   ├── GdbStub.cpp/h                # 远程 GDB RSP 调试服务端（端口 2345）

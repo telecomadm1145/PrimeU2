@@ -90,8 +90,10 @@
 
 | 服务表 | ROM 地址 | 数量 | 内核中真实实现 | 内核中空桩 (`bx lr` / `mov r0, #C; bx lr`) | PrimU2 当前状态 |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| **SDKLIB (`0x10000..0x102E5`)** | `0x3007F45C` | 742 | 321 | 421 | 已注册 **222** 项（其中 **209** `HANDLE_IMPLEMENTED`，**13** `HANDLE_NAMEONLY`） |
-| **KRNLLIB (`0x20000..0x20067`)** | `0x3007FFF4` | 104 | 42 | 62 | 待扩展接入（核心实函数含 `FTL_*`、`nand_*`、`FillTransRect`、`FloodFillWithRegion`、`GetFreeMemory`、`ResetSystem`、`GetBatteryValue` 等） |
+| **SDKLIB (`0x10000..0x102E5`)** | `0x3007F45C` | 742 | 321 | 421 | 已实现 **313** 项（覆盖内核非空桩 **296 / 321 = 92.2%**，`0` 个空占位） |
+| **KRNLLIB (`0x20000..0x20067`)** | `0x3007FFF4` | 104 | 42 | 62 | 已全量接入 **104 / 104（100.0%）**（实函数 **42 / 42** + ROM 兼容桩 62 项，详见 [svc_krnl.cpp](file:///home/antigravity/telecomadm1145/PrimeU2/PrimU/svc_krnl.cpp)） |
+
+> 合计：`SDKLIB` + `KRNLLIB` 共 **846** 项，PrimU2 已分发 **417** 项；其中原厂内核非空桩共 **363** 项，已实现 **338 / 363（93.1%）**。
 
 ---
 
@@ -106,4 +108,4 @@
    - `_getdiskchar` 映射：`0 -> 'C'`、`1 -> 'A'`、`2 -> 'B'`、`>=3 -> 'A' + disk`。
    - `__lseeki64`（`0x3007AAA8`）与 `__truncate`（`0x3007AADC`）使用**非 8 字节对齐**的寄存器传参：`r0=fd, r1=lo32, r2=hi32 (, r3=origin)`，并将 64 位返回值写入 `(r0, r1)`。
 5. **时间与延时**：`Delay(r0)`（`0x3001A4F8`）以 `10 ms` 为单位（内部乘以 10）。
-6. **`armfir.elf` 运行期依赖**：`armfir.elf` 静态链接并直接 `BL` 调用 **78** 个 `SDKLIB` 服务（不直接调用 `0x20000` 组）。当前 **66 / 78 (84.6%)** 已在 [Services.cpp](file:///home/antigravity/telecomadm1145/PrimeU2/PrimU/Services.cpp) 实现；其余 12 项（`DeviceIoControl`、`CreateFile`、`CloseHandle`、`SetSystemVariable`、`GetMasterIDInfo`、`ProgramIsRunningW`、`_WritePrivateProfileString`、`Interrupt*`、`SysPowerOff`、`BatteryLowCheck`）均已作为 `HANDLE_NAMEONLY` 占位存在，可按优先级继续补齐。
+6. **`armfir.elf` 运行期依赖**：`armfir.elf` 静态链接并直接 `BL` 调用 **78** 个 `SDKLIB` 服务，当前 **78 / 78（100.0%）** 均已在 [Services.cpp](file:///home/antigravity/telecomadm1145/PrimeU2/PrimU/Services.cpp) 实现，驱动文件与 `CreateFile`/`ReadFile`/`WriteFile`/`DeviceIoControl` 位于 [svc_devices.cpp](file:///home/antigravity/telecomadm1145/PrimeU2/PrimU/svc_devices.cpp)。
