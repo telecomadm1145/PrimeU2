@@ -1,6 +1,17 @@
 #include "svc_common.h"
 
+#include <cerrno>
 #include <fstream>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <io.h>
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 // ================================================================
 //  VMPath 实现
@@ -213,8 +224,8 @@ bool VMPath::mkdir(const std::string &hostPath) {
 
 bool VMPath::rmdir(const std::string &hostPath) {
   try {
-    fs::remove(fs::path(hostPath));
-    return true;
+    std::error_code ec;
+    return fs::remove(fs::path(hostPath), ec) && !ec;
   } catch (...) {
     return false;
   }
@@ -233,6 +244,43 @@ bool VMPath::ensureParentDirs(const std::wstring &hostPath) {
 
 bool VMPath::ensureParentDirs(const std::string &hostPath) {
   return ensureParentDirs(utf8_to_wstr(hostPath));
+}
+
+char VMPath::getCurrentDrive() {
+  init();
+  return g_currentDrive;
+}
+
+bool VMPath::isDriveAvailable(char drive) {
+  init();
+  char d = static_cast<char>(std::toupper(static_cast<unsigned char>(drive)));
+  if (d < 'A' || d > 'Z')
+    return false;
+  std::error_code ec;
+  std::string root = std::string("prime_data\\") + d;
+  return fs::is_directory(fs::path(root), ec);
+}
+
+bool VMPath::setCurrentDrive(char drive) {
+  init();
+  char d = static_cast<char>(std::toupper(static_cast<unsigned char>(drive)));
+  if (!isDriveAvailable(d))
+    return false;
+  g_currentDrive = d;
+  return true;
+}
+
+std::string VMPath::getCurDir(char drive) {
+  init();
+  char d = static_cast<char>(std::toupper(static_cast<unsigned char>(drive)));
+  if (d < 'A' || d > 'Z')
+    return "";
+  std::string vm = toVM(g_cwds[d - 'A'].c_str());
+  if (vm.empty())
+    vm = std::string(1, d) + ":\\";
+  while (vm.size() > 3 && (vm.back() == '\\' || vm.back() == '/'))
+    vm.pop_back();
+  return vm;
 }
 
 // ================================================================
@@ -420,4 +468,500 @@ size_t VFileSystem::write(uint32_t handle, const void *src, size_t size,
   printf("    +_fwrite path: %ls, size: %zu, count: %zu\n",
          it->second.hostPath.c_str(), size, count);
   return fwrite(src, size, count, it->second.fp);
+}
+
+static int file_is_eof_locked(FILE *fp) {
+  if (!fp)
+    return 0;
+  if (std::feof(fp))
+    return 1;
+#ifdef _WIN32
+  __int64 cur = _ftelli64(fp);
+  if (cur < 0)
+    return 0;
+  if (_fseeki64(fp, 0, SEEK_END) != 0)
+    return 0;
+  __int64 end = _ftelli64(fp);
+  _fseeki64(fp, cur, SEEK_SET);
+  if (end < 0)
+    return 0;
+  return (cur >= end) ? 1 : 0;
+#else
+  long cur = std::ftell(fp);
+  if (cur < 0)
+    return 0;
+  if (std::fseek(fp, 0, SEEK_END) != 0)
+    return 0;
+  long end = std::ftell(fp);
+  std::fseek(fp, cur, SEEK_SET);
+  if (end < 0)
+    return 0;
+  return (cur >= end) ? 1 : 0;
+#endif
+}
+
+int VFileSystem::flush(uint32_t handle) {
+  if (handle == 0)
+    return flushAll();
+
+  std::lock_guard lk(m_mtx);
+  auto it = m_files.find(handle);
+  if (it == m_files.end() || !it->second.fp)
+    return -1;
+  return (std::fflush(it->second.fp) == 0) ? 0 : -1;
+}
+
+int VFileSystem::flushAll() {
+  std::lock_guard lk(m_mtx);
+  int ret = 0;
+  for (auto &[h, vf] : m_files) {
+    if (vf.fp) {
+      if (std::fflush(vf.fp) != 0)
+        ret = -1;
+    }
+  }
+  return ret;
+}
+
+int VFileSystem::rewind(uint32_t handle) {
+  if (handle == 0)
+    return 0;
+
+  std::lock_guard lk(m_mtx);
+  auto it = m_files.find(handle);
+  if (it == m_files.end() || !it->second.fp)
+    return -1;
+  std::clearerr(it->second.fp);
+#ifdef _WIN32
+  return (_fseeki64(it->second.fp, 0, SEEK_SET) == 0) ? 0 : -1;
+#else
+  return (std::fseek(it->second.fp, 0, SEEK_SET) == 0) ? 0 : -1;
+#endif
+}
+
+int VFileSystem::eof(uint32_t handle) {
+  if (handle == 0)
+    return 0;
+
+  std::lock_guard lk(m_mtx);
+  auto it = m_files.find(handle);
+  if (it == m_files.end() || !it->second.fp)
+    return 0;
+  return file_is_eof_locked(it->second.fp);
+}
+
+int VFileSystem::getc(uint32_t handle) {
+  if (handle == 0)
+    return -1;
+
+  std::lock_guard lk(m_mtx);
+  auto it = m_files.find(handle);
+  if (it == m_files.end() || !it->second.fp)
+    return -1;
+  int ch = std::fgetc(it->second.fp);
+  return (ch == EOF) ? -1 : (ch & 0xFF);
+}
+
+char *VFileSystem::gets(uint32_t handle, char *buf, int n) {
+  if (handle == 0 || !buf || n <= 0)
+    return nullptr;
+
+  std::lock_guard lk(m_mtx);
+  auto it = m_files.find(handle);
+  if (it == m_files.end() || !it->second.fp)
+    return nullptr;
+  return std::fgets(buf, n, it->second.fp);
+}
+
+int VFileSystem::putc(uint32_t handle, int ch) {
+  if (handle == 0)
+    return -1;
+
+  std::lock_guard lk(m_mtx);
+  auto it = m_files.find(handle);
+  if (it == m_files.end() || !it->second.fp)
+    return -1;
+  int res = std::fputc(ch & 0xFF, it->second.fp);
+  return (res == EOF) ? -1 : (res & 0xFF);
+}
+
+int VFileSystem::puts(uint32_t handle, const char *str) {
+  if (handle == 0 || !str)
+    return -1;
+
+  std::lock_guard lk(m_mtx);
+  auto it = m_files.find(handle);
+  if (it == m_files.end() || !it->second.fp)
+    return -1;
+  return (std::fputs(str, it->second.fp) >= 0) ? 0 : -1;
+}
+
+int VFileSystem::getAttributesW(const std::wstring &hostPath) {
+  if (hostPath.empty())
+    return -1;
+#ifdef _WIN32
+  DWORD attr = GetFileAttributesW(hostPath.c_str());
+  if (attr == INVALID_FILE_ATTRIBUTES)
+    return -1;
+  // AM_RDO=0x01, AM_HID=0x02, AM_SYS=0x04, AM_DIR=0x10, AM_ARC=0x20
+  return static_cast<int>(attr & 0x37u);
+#else
+  std::error_code ec;
+  auto st = fs::status(fs::path(hostPath), ec);
+  if (ec || !fs::exists(st))
+    return -1;
+  int attribs = fs::is_directory(st) ? 0x10 : 0x20;
+  auto perms = st.permissions();
+  if ((perms & fs::perms::owner_write) == fs::perms::none &&
+      (perms & fs::perms::group_write) == fs::perms::none &&
+      (perms & fs::perms::others_write) == fs::perms::none) {
+    attribs |= 0x01;
+  }
+  return attribs;
+#endif
+}
+
+int VFileSystem::setAttributesW(const std::wstring &hostPath, int attrib) {
+  if (hostPath.empty())
+    return -1;
+#ifdef _WIN32
+  DWORD existing = GetFileAttributesW(hostPath.c_str());
+  if (existing == INVALID_FILE_ATTRIBUTES)
+    return -1;
+  DWORD winAttr = static_cast<DWORD>(attrib & 0x27); // AM_RDO|AM_HID|AM_SYS|AM_ARC
+  if (winAttr == 0)
+    winAttr = FILE_ATTRIBUTE_NORMAL;
+  return SetFileAttributesW(hostPath.c_str(), winAttr) ? 0 : -1;
+#else
+  std::error_code ec;
+  if (!fs::exists(fs::path(hostPath), ec))
+    return -1;
+  auto op = (attrib & 0x01) ? fs::perm_options::remove : fs::perm_options::add;
+  fs::permissions(fs::path(hostPath),
+                  fs::perms::owner_write | fs::perms::group_write |
+                      fs::perms::others_write,
+                  op, ec);
+  return ec ? -1 : 0;
+#endif
+}
+
+int VFileSystem::posixOpen(const char *vmPath, int oflag, int pmode) {
+  VMPath::init();
+  if (!vmPath || !*vmPath) {
+    std::lock_guard lk(m_mtx);
+    m_posixErrno = EINVAL;
+    return -1;
+  }
+  std::wstring hostPath = VMPath::utf8_to_wstr(VMPath::toHost(vmPath));
+  return posixOpenHostW(hostPath, oflag, pmode);
+}
+
+int VFileSystem::posixOpenW(const wchar_t *vmPath, int oflag, int pmode) {
+  VMPath::init();
+  if (!vmPath || !*vmPath) {
+    std::lock_guard lk(m_mtx);
+    m_posixErrno = EINVAL;
+    return -1;
+  }
+  std::wstring hostPath = VMPath::toHostW(vmPath);
+  return posixOpenHostW(hostPath, oflag, pmode);
+}
+
+int VFileSystem::posixOpenHostW(const std::wstring &hostPath, int oflag,
+                                int /*pmode*/) {
+  constexpr int kO_WRONLY = 0x0001;
+  constexpr int kO_RDWR = 0x0002;
+  constexpr int kO_APPEND = 0x0008;
+  constexpr int kO_CREAT = 0x0100;
+  constexpr int kO_TRUNC = 0x0200;
+  constexpr int kO_EXCL = 0x0400;
+  constexpr int kO_TEXT = 0x4000;
+  constexpr int kO_BINARY = 0x8000;
+
+  int acc = oflag & 0x0003;
+  if (acc == 3 || (oflag & (kO_TEXT | kO_BINARY)) == (kO_TEXT | kO_BINARY)) {
+    std::lock_guard lk(m_mtx);
+    m_posixErrno = EINVAL;
+    return -1;
+  }
+
+  std::error_code ec;
+  bool isDir = fs::is_directory(fs::path(hostPath), ec);
+  if (isDir) {
+    std::lock_guard lk(m_mtx);
+    m_posixErrno = EACCES;
+    return -1;
+  }
+
+  bool exists = fs::exists(fs::path(hostPath), ec) && !ec;
+  if (exists && (oflag & kO_CREAT) && (oflag & kO_EXCL)) {
+    std::lock_guard lk(m_mtx);
+    m_posixErrno = EEXIST;
+    return -1;
+  }
+
+  std::wstring wMode;
+  if (oflag & kO_APPEND) {
+    if (!exists && !(oflag & kO_CREAT)) {
+      std::lock_guard lk(m_mtx);
+      m_posixErrno = ENOENT;
+      return -1;
+    }
+    wMode = (acc == kO_RDWR) ? L"a+" : L"a";
+  } else if (acc == 0) {
+    if (!exists) {
+      std::lock_guard lk(m_mtx);
+      m_posixErrno = ENOENT;
+      return -1;
+    }
+    wMode = L"r";
+  } else if (acc == kO_WRONLY) {
+    if (!exists && !(oflag & kO_CREAT)) {
+      std::lock_guard lk(m_mtx);
+      m_posixErrno = ENOENT;
+      return -1;
+    }
+    wMode = ((oflag & kO_TRUNC) || !exists) ? L"w" : L"r+";
+  } else { // kO_RDWR
+    if (!exists && !(oflag & kO_CREAT)) {
+      std::lock_guard lk(m_mtx);
+      m_posixErrno = ENOENT;
+      return -1;
+    }
+    wMode = ((oflag & kO_TRUNC) || !exists) ? L"w+" : L"r+";
+  }
+
+  wMode.push_back((oflag & kO_TEXT) ? L't' : L'b');
+
+  if ((oflag & kO_CREAT) || wMode[0] == L'w' || wMode[0] == L'a') {
+    VMPath::ensureParentDirs(hostPath);
+  }
+
+#ifdef _WIN32
+  FILE *fp = _wfopen(hostPath.c_str(), wMode.c_str());
+#else
+  std::string u8Mode = VMPath::wstr_to_utf8(wMode);
+  u8Mode.erase(std::remove(u8Mode.begin(), u8Mode.end(), 't'), u8Mode.end());
+  FILE *fp = std::fopen(VMPath::wstr_to_utf8(hostPath).c_str(), u8Mode.c_str());
+#endif
+  if (!fp) {
+    std::lock_guard lk(m_mtx);
+    m_posixErrno = errno ? errno : ENOENT;
+    return -1;
+  }
+
+  std::lock_guard lk(m_mtx);
+  int fd = -1;
+  for (int cand = 3; cand < 256; ++cand) {
+    if (!m_posixFds.contains(cand)) {
+      fd = cand;
+      break;
+    }
+  }
+  if (fd < 0) {
+    std::fclose(fp);
+    m_posixErrno = EMFILE;
+    return -1;
+  }
+
+  auto pf = std::make_shared<PosixFile>();
+  pf->fp = fp;
+  pf->hostPath = hostPath;
+  pf->mode = wMode;
+  m_posixFds.emplace(fd, std::move(pf));
+  return fd;
+}
+
+int VFileSystem::posixClose(int fd) {
+  std::lock_guard lk(m_mtx);
+  auto it = m_posixFds.find(fd);
+  if (it == m_posixFds.end() || !it->second) {
+    m_posixErrno = EBADF;
+    return -1;
+  }
+  m_posixFds.erase(it);
+  return 0;
+}
+
+int VFileSystem::posixCommit(int fd) {
+  std::lock_guard lk(m_mtx);
+  auto it = m_posixFds.find(fd);
+  if (it == m_posixFds.end() || !it->second || !it->second->fp) {
+    m_posixErrno = EBADF;
+    return -1;
+  }
+  if (std::fflush(it->second->fp) != 0) {
+    m_posixErrno = errno ? errno : EIO;
+    return -1;
+  }
+  return 0;
+}
+
+int VFileSystem::posixDup(int fd) {
+  std::lock_guard lk(m_mtx);
+  auto it = m_posixFds.find(fd);
+  if (it == m_posixFds.end() || !it->second || !it->second->fp) {
+    m_posixErrno = EBADF;
+    return -1;
+  }
+  int newFd = -1;
+  for (int cand = 3; cand < 256; ++cand) {
+    if (!m_posixFds.contains(cand)) {
+      newFd = cand;
+      break;
+    }
+  }
+  if (newFd < 0) {
+    m_posixErrno = EMFILE;
+    return -1;
+  }
+  m_posixFds.emplace(newFd, it->second);
+  return newFd;
+}
+
+int VFileSystem::posixEof(int fd) {
+  std::lock_guard lk(m_mtx);
+  auto it = m_posixFds.find(fd);
+  if (it == m_posixFds.end() || !it->second || !it->second->fp) {
+    m_posixErrno = EBADF;
+    return -1;
+  }
+  return file_is_eof_locked(it->second->fp);
+}
+
+int64_t VFileSystem::posixLseek(int fd, int64_t offset, int whence) {
+  std::lock_guard lk(m_mtx);
+  auto it = m_posixFds.find(fd);
+  if (it == m_posixFds.end() || !it->second || !it->second->fp) {
+    m_posixErrno = EBADF;
+    return -1;
+  }
+  if (whence != SEEK_SET && whence != SEEK_CUR && whence != SEEK_END) {
+    m_posixErrno = EINVAL;
+    return -1;
+  }
+#ifdef _WIN32
+  if (_fseeki64(it->second->fp, offset, whence) != 0) {
+    m_posixErrno = EINVAL;
+    return -1;
+  }
+  int64_t pos = _ftelli64(it->second->fp);
+#else
+  if (std::fseek(it->second->fp, static_cast<long>(offset), whence) != 0) {
+    m_posixErrno = EINVAL;
+    return -1;
+  }
+  int64_t pos = static_cast<int64_t>(std::ftell(it->second->fp));
+#endif
+  if (pos < 0) {
+    m_posixErrno = errno ? errno : EINVAL;
+    return -1;
+  }
+  return pos;
+}
+
+int64_t VFileSystem::posixTell(int fd) {
+  std::lock_guard lk(m_mtx);
+  auto it = m_posixFds.find(fd);
+  if (it == m_posixFds.end() || !it->second || !it->second->fp) {
+    m_posixErrno = EBADF;
+    return -1;
+  }
+#ifdef _WIN32
+  int64_t pos = _ftelli64(it->second->fp);
+#else
+  int64_t pos = static_cast<int64_t>(std::ftell(it->second->fp));
+#endif
+  if (pos < 0) {
+    m_posixErrno = errno ? errno : EBADF;
+    return -1;
+  }
+  return pos;
+}
+
+int VFileSystem::posixRead(int fd, void *dest, unsigned int count) {
+  if (!dest && count > 0) {
+    std::lock_guard lk(m_mtx);
+    m_posixErrno = EINVAL;
+    return -1;
+  }
+  std::lock_guard lk(m_mtx);
+  auto it = m_posixFds.find(fd);
+  if (it == m_posixFds.end() || !it->second || !it->second->fp) {
+    m_posixErrno = EBADF;
+    return -1;
+  }
+  if (count == 0)
+    return 0;
+  size_t n = std::fread(dest, 1, count, it->second->fp);
+  if (n == 0 && std::ferror(it->second->fp)) {
+    std::clearerr(it->second->fp);
+    m_posixErrno = EIO;
+    return -1;
+  }
+  return static_cast<int>(n);
+}
+
+int VFileSystem::posixWrite(int fd, const void *src, unsigned int count) {
+  if (!src && count > 0) {
+    std::lock_guard lk(m_mtx);
+    m_posixErrno = EINVAL;
+    return -1;
+  }
+  std::lock_guard lk(m_mtx);
+  auto it = m_posixFds.find(fd);
+  if (it == m_posixFds.end() || !it->second || !it->second->fp) {
+    m_posixErrno = EBADF;
+    return -1;
+  }
+  if (count == 0)
+    return 0;
+  size_t n = std::fwrite(src, 1, count, it->second->fp);
+  if (n == 0 && std::ferror(it->second->fp)) {
+    std::clearerr(it->second->fp);
+    m_posixErrno = EIO;
+    return -1;
+  }
+  return static_cast<int>(n);
+}
+
+int VFileSystem::posixTruncate(int fd, int64_t size) {
+  if (size < 0) {
+    std::lock_guard lk(m_mtx);
+    m_posixErrno = EINVAL;
+    return -1;
+  }
+  std::lock_guard lk(m_mtx);
+  auto it = m_posixFds.find(fd);
+  if (it == m_posixFds.end() || !it->second || !it->second->fp) {
+    m_posixErrno = EBADF;
+    return -1;
+  }
+  FILE *fp = it->second->fp;
+  std::fflush(fp);
+#ifdef _WIN32
+  errno_t err = _chsize_s(_fileno(fp), size);
+  if (err != 0) {
+    m_posixErrno = err;
+    return -1;
+  }
+  _fseeki64(fp, size, SEEK_SET);
+#else
+  if (ftruncate(fileno(fp), static_cast<off_t>(size)) != 0) {
+    m_posixErrno = errno ? errno : EIO;
+    return -1;
+  }
+  std::fseek(fp, static_cast<long>(size), SEEK_SET);
+#endif
+  return 0;
+}
+
+int VFileSystem::getPosixErrno() {
+  std::lock_guard lk(m_mtx);
+  return m_posixErrno;
+}
+
+void VFileSystem::setPosixErrno(int err) {
+  std::lock_guard lk(m_mtx);
+  m_posixErrno = err;
 }

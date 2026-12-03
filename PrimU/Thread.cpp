@@ -1,5 +1,6 @@
 #include "Thread.h"
 #include "GdbStub.h"
+#include "MemoryManager.h"
 #include "ThreadHandler.h"
 
 int Thread::GenerateUniqueId() {
@@ -7,9 +8,10 @@ int Thread::GenerateUniqueId() {
   return ++currentInt;
 }
 
-Thread::Thread(VirtPtr start, uint32_t arg, uint8_t priority, size_t stackSize)
-    : _id(GenerateUniqueId()), _startPc(start), _startArg(arg),
-      _priority(priority) {
+Thread::Thread(VirtPtr start, uint32_t arg, uint8_t priority, size_t stackSize,
+               bool deferStart)
+    : _priority(priority), _id(GenerateUniqueId()), _startPc(start),
+      _startArg(arg), _stopRequested(deferStart), _suspended(deferStart) {
 
   if (stackSize != 0)
     _stackSize = stackSize;
@@ -27,9 +29,28 @@ Thread::Thread(VirtPtr start, uint32_t arg, uint8_t priority, size_t stackSize)
 }
 
 Thread::~Thread() {
-  sMemoryManager->DynamicFree(_stackAddr);
+  Terminate(0);
+  if (_nativeThread.joinable()) {
+    if (std::this_thread::get_id() != _nativeThread.get_id()) {
+      _nativeThread.join();
+    } else {
+      _nativeThread.detach();
+    }
+  }
+  if (_stackAddr) {
+    sMemoryManager->DynamicFree(_stackAddr);
+    _stackAddr = 0;
+  }
   if (_uc) {
     uc_close(_uc);
+    _uc = nullptr;
+  }
+}
+
+void Thread::BlockHookCallback(uc_engine *uc, uint64_t, uint32_t, void *user) {
+  auto *self = static_cast<Thread *>(user);
+  if (self && self->_stopRequested.load(std::memory_order_acquire)) {
+    uc_emu_stop(uc);
   }
 }
 
@@ -49,20 +70,168 @@ bool Thread::MapSharedMemoryToLocalEngine() {
 
 void Thread::Start() { _nativeThread = std::thread(&Thread::ThreadProc, this); }
 
+bool Thread::Suspend() {
+  uc_engine *ucToStop = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(_stateMutex);
+    if (_terminated)
+      return false;
+    _suspended = true;
+    _stopRequested.store(true, std::memory_order_release);
+    VirtPtr desc = _guestDesc.load(std::memory_order_acquire);
+    if (desc) {
+      auto *real = reinterpret_cast<uint8_t *>(sMemoryManager->GetRealAddr(desc));
+      if (real) {
+        uint16_t &flags = *reinterpret_cast<uint16_t *>(real + 0x20);
+        flags |= static_cast<uint16_t>(0x08);
+      }
+    }
+    ucToStop = _uc;
+  }
+  if (ucToStop) {
+    uc_emu_stop(ucToStop);
+  }
+  return true;
+}
+
+bool Thread::Resume() {
+  bool resumed = false;
+  {
+    std::lock_guard<std::mutex> lk(_stateMutex);
+    if (_terminated)
+      return false;
+    if (_suspended) {
+      _suspended = false;
+      _stopRequested.store(false, std::memory_order_release);
+      VirtPtr desc = _guestDesc.load(std::memory_order_acquire);
+      if (desc) {
+        auto *real =
+            reinterpret_cast<uint8_t *>(sMemoryManager->GetRealAddr(desc));
+        if (real) {
+          uint16_t &flags = *reinterpret_cast<uint16_t *>(real + 0x20);
+          flags &= ~static_cast<uint16_t>(0x08);
+        }
+      }
+      resumed = true;
+    }
+  }
+  if (resumed) {
+    _stateCv.notify_all();
+  }
+  return resumed;
+}
+
+bool Thread::WakeUp() {
+  bool woken = false;
+  {
+    std::lock_guard<std::mutex> lk(_stateMutex);
+    if (_terminated)
+      return false;
+    if (_sleeping || _suspended) {
+      woken = true;
+      if (_sleeping) {
+        _wakeRequested = true;
+      }
+      _suspended = false;
+      _stopRequested.store(false, std::memory_order_release);
+      VirtPtr desc = _guestDesc.load(std::memory_order_acquire);
+      if (desc) {
+        auto *real =
+            reinterpret_cast<uint8_t *>(sMemoryManager->GetRealAddr(desc));
+        if (real) {
+          *reinterpret_cast<uint16_t *>(real + 0x1E) = 0;
+          uint16_t &flags = *reinterpret_cast<uint16_t *>(real + 0x20);
+          flags &= ~static_cast<uint16_t>(0x08);
+        }
+      }
+    }
+  }
+  if (woken) {
+    _stateCv.notify_all();
+  }
+  return woken;
+}
+
+void Thread::Terminate(int32_t exitCode) {
+  uc_engine *ucToStop = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(_stateMutex);
+    _exitCode = exitCode;
+    _terminated = true;
+    _suspended = false;
+    _wakeRequested = true;
+    _stopRequested.store(true, std::memory_order_release);
+    VirtPtr desc = _guestDesc.load(std::memory_order_acquire);
+    if (desc) {
+      auto *real = reinterpret_cast<uint8_t *>(sMemoryManager->GetRealAddr(desc));
+      if (real) {
+        *reinterpret_cast<int32_t *>(real + 0x0C) = exitCode;
+        uint16_t &flags = *reinterpret_cast<uint16_t *>(real + 0x20);
+        flags &= ~static_cast<uint16_t>(0x08);
+      }
+    }
+    ucToStop = _uc;
+  }
+  _stateCv.notify_all();
+  if (ucToStop) {
+    uc_emu_stop(ucToStop);
+  }
+}
+
+bool Thread::IsSuspended() const {
+  std::lock_guard<std::mutex> lk(_stateMutex);
+  return _suspended;
+}
+
+bool Thread::IsTerminated() const {
+  std::lock_guard<std::mutex> lk(_stateMutex);
+  return _terminated;
+}
+
+int32_t Thread::GetExitCode() const {
+  std::lock_guard<std::mutex> lk(_stateMutex);
+  return _exitCode;
+}
+
+void Thread::SetLastError(uint32_t err) {
+  _lastError.store(err, std::memory_order_release);
+  VirtPtr desc = _guestDesc.load(std::memory_order_acquire);
+  if (desc) {
+    auto *real = reinterpret_cast<uint8_t *>(sMemoryManager->GetRealAddr(desc));
+    if (real) {
+      *reinterpret_cast<uint32_t *>(real + 0x10) = err;
+    }
+  }
+}
+
+uint32_t Thread::GetLastError() const {
+  return _lastError.load(std::memory_order_acquire);
+}
+
 void Thread::ThreadProc() {
   printf("Starting native thread for emulated Thread %d\n", _id);
   currentThread = this;
   if (!MapSharedMemoryToLocalEngine()) {
     printf("Thread %d shutting down due to memory mapping failure.\n", _id);
+    {
+      std::lock_guard<std::mutex> lk(_stateMutex);
+      _terminated = true;
+    }
+    _stateCv.notify_all();
+    currentThread = nullptr;
     return;
   }
 
   // Set up initial registers
+  uint32_t initLr = 0xDEADC0DE;
   uc_reg_write(_uc, UC_ARM_REG_R0, &_startArg);
   uc_reg_write(_uc, UC_ARM_REG_SP, &_startSp);
+  uc_reg_write(_uc, UC_ARM_REG_LR, &initLr);
   uc_reg_write(_uc, UC_ARM_REG_PC, &_startPc);
 
   sExecutor->RegisterHooksForEngine(_uc);
+  uc_hook_add(_uc, &_blockHook, UC_HOOK_BLOCK, (void *)BlockHookCallback, this,
+              1, 0);
 
   // Register this thread with the GDB stub
   sGdbStub->RegisterThread(this);
@@ -73,14 +242,48 @@ void Thread::ThreadProc() {
   }
 
   // Main execution loop
-  auto pc = _startPc;
+  VirtPtr pc = _startPc;
+  bool firstRun = true;
   while (1) {
+    // Wait while suspended (or exit immediately if terminated)
+    {
+      std::unique_lock<std::mutex> lk(_stateMutex);
+      _stateCv.wait(lk, [this] { return !_suspended || _terminated; });
+      if (_terminated)
+        break;
+      _stopRequested.store(false, std::memory_order_release);
+    }
+
     // GDB: block if all-stopped; returns count (0=run, 1=step, -1=exit)
     int emuCount = sGdbStub->WaitIfHalted(_id);
-    if (emuCount < 0) break;
+    if (emuCount < 0)
+      break;
+
+    // Re-check suspension/termination after WaitIfHalted without holding
+    // _stateMutex during uc_emu_start or WaitIfHalted
+    {
+      std::lock_guard<std::mutex> lk(_stateMutex);
+      if (_terminated)
+        break;
+      if (_suspended)
+        continue;
+      _stopRequested.store(false, std::memory_order_release);
+    }
+
+    VirtPtr runPc = pc;
+    if (!firstRun) {
+      uint32_t cpsr = 0;
+      uc_reg_read(_uc, UC_ARM_REG_CPSR, &cpsr);
+      if (cpsr & (1u << 5))
+        runPc |= 1u;
+    }
+    firstRun = false;
 
     g_gdbBpHit = false;
-    uc_err err = uc_emu_start(_uc, pc, 0, 0, (uint32_t)emuCount);
+    uc_err err = uc_emu_start(_uc, runPc, 0, 0, (uint32_t)emuCount);
+
+    if (IsTerminated())
+      break;
 
     if (err == UC_ERR_INSN_INVALID) {
       uc_reg_read(_uc, UC_ARM_REG_PC, &pc);
@@ -99,6 +302,14 @@ void Thread::ThreadProc() {
     }
 
     if (err) {
+      uint32_t curPc = 0;
+      uc_reg_read(_uc, UC_ARM_REG_PC, &curPc);
+      if ((curPc & ~1u) == 0xDEADC0DE) {
+        uint32_t r0 = 0;
+        uc_reg_read(_uc, UC_ARM_REG_R0, &r0);
+        Terminate(static_cast<int32_t>(r0));
+        break;
+      }
       printf("Thread %d emu_start returned: %u (%s)\n", _id, err,
              uc_strerror(err));
       break;
@@ -118,10 +329,50 @@ void Thread::ThreadProc() {
       continue;
     }
   }
+
+  if (_blockHook) {
+    uc_hook_del(_uc, _blockHook);
+    _blockHook = 0;
+  }
+  {
+    std::lock_guard<std::mutex> lk(_stateMutex);
+    _terminated = true;
+    _suspended = false;
+  }
+  _stateCv.notify_all();
+  currentThread = nullptr;
   printf("Emulated Thread %d exited.\n", _id);
 }
 
-void Thread::Sleep(uint32_t time) { g_SyncFactory->SleepMillis(time); }
+void Thread::Sleep(uint32_t time) {
+  if (time == 0) {
+    g_SyncFactory->YieldThread();
+    return;
+  }
+  std::unique_lock<std::mutex> lk(_stateMutex);
+  if (_terminated)
+    return;
+  _sleeping = true;
+  _wakeRequested = false;
+  VirtPtr desc = _guestDesc.load(std::memory_order_acquire);
+  if (desc) {
+    auto *real = reinterpret_cast<uint8_t *>(sMemoryManager->GetRealAddr(desc));
+    if (real) {
+      *reinterpret_cast<uint16_t *>(real + 0x1E) = static_cast<uint16_t>(time);
+    }
+  }
+  _stateCv.wait_for(lk, std::chrono::milliseconds(time), [this] {
+    return _wakeRequested || _terminated;
+  });
+  _sleeping = false;
+  _wakeRequested = false;
+  if (desc) {
+    auto *real = reinterpret_cast<uint8_t *>(sMemoryManager->GetRealAddr(desc));
+    if (real) {
+      *reinterpret_cast<uint16_t *>(real + 0x1E) = 0;
+    }
+  }
+}
 
 void Thread::ExecuteCustomCode(VirtPtr pc, Arg a, Arg b, Arg c, Arg d) {
   if (!inited) {

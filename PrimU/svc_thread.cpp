@@ -7,6 +7,7 @@
 #include "executor.h"
 
 #include <cstring>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <queue>
@@ -27,6 +28,14 @@ static constexpr uint32_t WAIT_RESULT_TIMEOUT = 0x82;
 static constexpr uint32_t WAIT_RESULT_RESOLVED = 0x83;
 static constexpr uint32_t WAIT_RESULT_ERROR = 0x84;
 
+// Firmware last-error codes
+static constexpr uint32_t OS_ERR_OK = 0;
+static constexpr uint32_t OS_ERR_NOT_SLEEPING = 0x50;
+static constexpr uint32_t OS_ERR_NOT_SUSPENDED = 0x65;
+static constexpr uint32_t OS_ERR_NO_MEMORY = 0x66;
+static constexpr uint32_t OS_ERR_THREAD_CREATE = 0x67;
+static constexpr uint32_t OS_ERR_INVALID_HANDLE = 0x6E;
+
 // ================================================================
 //  Helper: allocate guest memory for a descriptor struct
 // ================================================================
@@ -41,6 +50,22 @@ static VirtPtr AllocGuestStruct(size_t size) {
   return addr;
 }
 
+static Thread *ResolveThreadDesc(VirtPtr thr_desc,
+                                 uint8_t **outReal = nullptr) {
+  if (!thr_desc)
+    return nullptr;
+  auto *real =
+      reinterpret_cast<uint8_t *>(sMemoryManager->GetRealAddr(thr_desc));
+  if (!real)
+    return nullptr;
+  if (*reinterpret_cast<uint32_t *>(real + 0x00) != THREAD_MAGIC)
+    return nullptr;
+  if (outReal)
+    *outReal = real;
+  uint32_t tid = *reinterpret_cast<uint32_t *>(real + 0x14);
+  return sThreadHandler->GetThread(static_cast<int>(tid));
+}
+
 // ================================================================
 //  线程操作
 // ================================================================
@@ -49,36 +74,53 @@ static VirtPtr AllocGuestStruct(size_t size) {
 // defer_start) Returns: thread_t* (guest pointer to thread descriptor)
 static uint32_t OSCreateThread_impl(VirtPtr func, uint32_t user_data,
                                     size_t stack_size, uint32_t defer_start) {
+  if (!func) {
+    sThreadHandler->SetLastError(OS_ERR_INVALID_HANDLE);
+    return 0;
+  }
+
   // Allocate a guest-visible thread_t descriptor (0x54 bytes)
   VirtPtr desc = AllocGuestStruct(0x54);
-  if (!desc)
+  if (!desc) {
+    sThreadHandler->SetLastError(OS_ERR_NO_MEMORY);
     return 0;
+  }
 
   auto *real = reinterpret_cast<uint8_t *>(sMemoryManager->GetRealAddr(desc));
+  if (!real) {
+    sMemoryManager->DynamicFree(desc);
+    sThreadHandler->SetLastError(OS_ERR_NO_MEMORY);
+    return 0;
+  }
+
   // Write magic
   *reinterpret_cast<uint32_t *>(real + 0x00) = THREAD_MAGIC;
+  // Write exit_code = 0
+  *reinterpret_cast<int32_t *>(real + 0x0C) = 0;
+  // Write last_error = 0
+  *reinterpret_cast<uint32_t *>(real + 0x10) = 0;
   // Write thread_func
   *reinterpret_cast<uint32_t *>(real + 0x18) = func;
-  // Write exit_code = 0
-  *reinterpret_cast<uint32_t *>(real + 0x0C) = 0;
+  // Write flags (bit 3 = 0x08 indicates suspended / deferred start)
+  *reinterpret_cast<uint16_t *>(real + 0x20) = defer_start ? 0x08 : 0x00;
 
   // Create the actual emulated thread
   uint8_t priority = THREAD_PRIORITY_NORMAL;
+  *reinterpret_cast<uint16_t *>(real + 0x22) = priority;
   if (stack_size == 0)
     stack_size = 0x2000;
 
-  if (!defer_start) {
-    int tid = sThreadHandler->NewThread(func, user_data, priority, stack_size);
-    // Store thread ID in unk_0x14 for our internal tracking
-    *reinterpret_cast<uint32_t *>(real + 0x14) = (uint32_t)tid;
-  } else {
-    // Deferred start: create but don't start
-    // For now, still create and track, but mark as suspended
-    int tid = sThreadHandler->NewThread(func, user_data, priority, stack_size);
-    *reinterpret_cast<uint32_t *>(real + 0x14) = (uint32_t)tid;
-    // TODO: Actually implement suspend-on-create
+  int tid = sThreadHandler->NewThread(func, user_data, priority, stack_size,
+                                      defer_start != 0, desc);
+  if (tid < 0) {
+    sMemoryManager->DynamicFree(desc);
+    sThreadHandler->SetLastError(OS_ERR_THREAD_CREATE);
+    return 0;
   }
 
+  // Store thread ID in unk_0x14 for our internal tracking
+  *reinterpret_cast<uint32_t *>(real + 0x14) = static_cast<uint32_t>(tid);
+  sThreadHandler->SetLastError(OS_ERR_OK);
   return desc;
 }
 uint32_t OSCreateThread(SystemServiceArguments *args) {
@@ -87,19 +129,20 @@ uint32_t OSCreateThread(SystemServiceArguments *args) {
 }
 
 // OSTerminateThread(thread_t *thr, int exit_code)
-// Returns: 0 on success
-static uint32_t OSTerminateThread_impl(VirtPtr thr_desc, int exit_code) {
-  if (!thr_desc)
+// Returns: 0
+static uint32_t OSTerminateThread_impl(VirtPtr thr_desc, int32_t exit_code) {
+  uint8_t *real = nullptr;
+  Thread *t = ResolveThreadDesc(thr_desc, &real);
+  if (!real) {
+    sThreadHandler->SetLastError(OS_ERR_INVALID_HANDLE);
     return 0;
-  auto *real =
-      reinterpret_cast<uint8_t *>(sMemoryManager->GetRealAddr(thr_desc));
-  if (!real)
-    return 0;
-  // Write exit code
+  }
+  // Write exit code into guest descriptor at +0x0C
   *reinterpret_cast<int32_t *>(real + 0x0C) = exit_code;
-  // TODO: actually terminate the thread
-  printf("[SVC] OSTerminateThread(desc=0x%X, exit_code=%d) - stub\n", thr_desc,
-         exit_code);
+  if (t) {
+    t->Terminate(exit_code);
+  }
+  sThreadHandler->SetLastError(OS_ERR_OK);
   return 0;
 }
 uint32_t OSTerminateThread(SystemServiceArguments *args) {
@@ -108,10 +151,15 @@ uint32_t OSTerminateThread(SystemServiceArguments *args) {
 }
 
 // OSExitThread(int exit_code)
-// Returns: 0 on success
-static uint32_t OSExitThread_impl(int exit_code) {
-  printf("[SVC] OSExitThread(exit_code=%d) - stub\n", exit_code);
-  // TODO: terminate current thread
+// Returns: 0
+static uint32_t OSExitThread_impl(int32_t exit_code) {
+  Thread *t = sThreadHandler->GetCurrentThread();
+  if (t) {
+    t->Terminate(exit_code);
+    t->SetLastError(OS_ERR_OK);
+  } else {
+    sThreadHandler->SetLastError(OS_ERR_OK);
+  }
   return 0;
 }
 uint32_t OSExitThread(SystemServiceArguments *args) {
@@ -121,16 +169,10 @@ uint32_t OSExitThread(SystemServiceArguments *args) {
 // OSGetThreadPriority(thread_t *thr)
 // Returns: slot number (short)
 static uint32_t OSGetThreadPriority_impl(VirtPtr thr_desc) {
-  if (!thr_desc)
-    return 0;
-  auto *real =
-      reinterpret_cast<uint8_t *>(sMemoryManager->GetRealAddr(thr_desc));
-  if (!real)
-    return 0;
-  uint32_t tid = *reinterpret_cast<uint32_t *>(real + 0x14);
-  Thread *t = sThreadHandler->GetThread(tid);
+  Thread *t = ResolveThreadDesc(thr_desc);
   if (t)
     return t->GetPriority();
+  sThreadHandler->SetLastError(OS_ERR_INVALID_HANDLE);
   return 0;
 }
 uint32_t OSGetThreadPriority(SystemServiceArguments *args) {
@@ -141,16 +183,16 @@ uint32_t OSGetThreadPriority(SystemServiceArguments *args) {
 // OSSetThreadPriority(thread_t *thr, short new_slot)
 // Returns: true/false
 static uint32_t OSSetThreadPriority_impl(VirtPtr thr_desc, uint32_t new_slot) {
-  if (!thr_desc)
+  uint8_t *real = nullptr;
+  Thread *t = ResolveThreadDesc(thr_desc, &real);
+  if (!real || !t) {
+    sThreadHandler->SetLastError(OS_ERR_INVALID_HANDLE);
     return 0;
-  auto *real =
-      reinterpret_cast<uint8_t *>(sMemoryManager->GetRealAddr(thr_desc));
-  if (!real)
-    return 0;
-  uint32_t tid = *reinterpret_cast<uint32_t *>(real + 0x14);
+  }
   // Update slot in guest descriptor
-  *reinterpret_cast<uint16_t *>(real + 0x22) = (uint16_t)new_slot;
-  sThreadHandler->SetThreadPriority(tid, (uint8_t)new_slot);
+  *reinterpret_cast<uint16_t *>(real + 0x22) = static_cast<uint16_t>(new_slot);
+  t->SetPriority(static_cast<uint8_t>(new_slot));
+  sThreadHandler->SetLastError(OS_ERR_OK);
   return 1;
 }
 uint32_t OSSetThreadPriority(SystemServiceArguments *args) {
@@ -161,7 +203,16 @@ uint32_t OSSetThreadPriority(SystemServiceArguments *args) {
 // OSSuspendThread(thread_t *thr)
 // Returns: true/false
 static uint32_t OSSuspendThread_impl(VirtPtr thr_desc) {
-  printf("[SVC] OSSuspendThread(desc=0x%X) - stub\n", thr_desc);
+  Thread *t = ResolveThreadDesc(thr_desc);
+  if (!t) {
+    sThreadHandler->SetLastError(OS_ERR_INVALID_HANDLE);
+    return 0;
+  }
+  if (!t->Suspend()) {
+    sThreadHandler->SetLastError(OS_ERR_INVALID_HANDLE);
+    return 0;
+  }
+  sThreadHandler->SetLastError(OS_ERR_OK);
   return 1;
 }
 uint32_t OSSuspendThread(SystemServiceArguments *args) {
@@ -172,7 +223,16 @@ uint32_t OSSuspendThread(SystemServiceArguments *args) {
 // OSResumeThread(thread_t *thr)
 // Returns: true/false
 static uint32_t OSResumeThread_impl(VirtPtr thr_desc) {
-  printf("[SVC] OSResumeThread(desc=0x%X) - stub\n", thr_desc);
+  Thread *t = ResolveThreadDesc(thr_desc);
+  if (!t) {
+    sThreadHandler->SetLastError(OS_ERR_INVALID_HANDLE);
+    return 0;
+  }
+  if (!t->Resume()) {
+    sThreadHandler->SetLastError(OS_ERR_NOT_SUSPENDED);
+    return 0;
+  }
+  sThreadHandler->SetLastError(OS_ERR_OK);
   return 1;
 }
 uint32_t OSResumeThread(SystemServiceArguments *args) {
@@ -183,7 +243,16 @@ uint32_t OSResumeThread(SystemServiceArguments *args) {
 // OSWakeUpThread(thread_t *thr)
 // Returns: true/false
 static uint32_t OSWakeUpThread_impl(VirtPtr thr_desc) {
-  printf("[SVC] OSWakeUpThread(desc=0x%X) - stub\n", thr_desc);
+  Thread *t = ResolveThreadDesc(thr_desc);
+  if (!t) {
+    sThreadHandler->SetLastError(OS_ERR_INVALID_HANDLE);
+    return 0;
+  }
+  if (!t->WakeUp()) {
+    sThreadHandler->SetLastError(OS_ERR_NOT_SLEEPING);
+    return 0;
+  }
+  sThreadHandler->SetLastError(OS_ERR_OK);
   return 1;
 }
 uint32_t OSWakeUpThread(SystemServiceArguments *args) {
@@ -193,9 +262,36 @@ uint32_t OSWakeUpThread(SystemServiceArguments *args) {
 
 // OSSleep(short millis)
 // Void return
-static void OSSleep_impl(uint32_t ms) { g_SyncFactory->SleepMillis(ms); }
+static void OSSleep_impl(uint32_t ms) {
+  Thread *t = sThreadHandler->GetCurrentThread();
+  if (t) {
+    t->Sleep(ms);
+  } else {
+    g_SyncFactory->SleepMillis(ms);
+  }
+}
 uint32_t OSSleep(SystemServiceArguments *args) {
   return AutoBind<decltype(OSSleep_impl)>::thunk<OSSleep_impl>(args);
+}
+
+// OSSetLastError(int err)
+// Void return
+static void OSSetLastError_impl(uint32_t err) {
+  sThreadHandler->SetLastError(err);
+}
+uint32_t OSSetLastError(SystemServiceArguments *args) {
+  return AutoBind<decltype(OSSetLastError_impl)>::thunk<OSSetLastError_impl>(
+      args);
+}
+
+// OSGetLastError(void)
+// Returns: per-thread last error code
+static uint32_t OSGetLastError_impl() {
+  return sThreadHandler->GetLastError();
+}
+uint32_t OSGetLastError(SystemServiceArguments *args) {
+  return AutoBind<decltype(OSGetLastError_impl)>::thunk<OSGetLastError_impl>(
+      args);
 }
 
 // ================================================================

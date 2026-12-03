@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <string>
 #include <vector>
 #include <fstream>
@@ -23,6 +23,12 @@ struct PEImage {
 ErrorCode LoadPEImage(const std::string& path, PEImage& outImg, const std::string& systemDir);
 
 std::shared_ptr<PEImage> GetPEImageByHandle(uint32_t handle);
+std::shared_ptr<PEImage> GetPEImageByName(const std::string& nameOrPath);
+uint32_t ResolvePEExportByName(uint32_t hModule, const char* procName);
+uint32_t ResolvePEExportByOrdinal(uint32_t hModule, uint32_t ordinal);
+
+int HostMultiByteToWideChar(uint32_t codePage, const char* src, int cbSrc, wchar_t* dst, int cchDst);
+int HostWideCharToMultiByte(uint32_t codePage, const wchar_t* src, int cchSrc, char* dst, int cbDst);
 
 inline std::string ToLower(const std::string& s) {
     std::string r = s;

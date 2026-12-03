@@ -33,6 +33,7 @@ Core CPU emulation is powered by [Unicorn Engine](https://github.com/unicorn-eng
 | Document | Topics |
 |---|---|
 | [Architecture & Internals](docs/architecture.en.md) | System overview, virtual memory map, 1:1 threading, interrupt/timer controllers, SVC dispatch, VFS & virtual devices |
+| [Kernel Decompilation & Subsystems](docs/kernel-analysis.en.md) | `PRIME_OS.ROM` memory map, boot sequence, 12 built-in subsystems, dual SWI tables (`SDKLIB` / `KRNLLIB`), and ABI findings |
 | [Debugging & Remote GDB](docs/debugging.en.md) | Remote GDB Stub (`:2345`), ImGui debug workbench (SVC/Block/Memory/Component Tree), and FaultHandler |
 | [Remote Control, MCP & Pipe Bridge](docs/remote-and-tools.en.md) | TCP CommandServer (`:4321`), `mcp_server.py` (8 MCP tools), and `HpInterOp` pipe bridge |
 
@@ -157,6 +158,7 @@ PrimeU2/
 ├── event_handler.h                  # Reverse-engineering reference header
 ├── docs/                            # Detailed technical documentation
 │   ├── architecture.md / .en.md     # Architecture, memory map, threading, INTC/timers, VFS
+│   ├── kernel-analysis.md / .en.md  # Full PRIME_OS.ROM decompilation & subsystem analysis
 │   ├── debugging.md / .en.md        # GDB Stub, ImGui workbench, FaultHandler
 │   └── remote-and-tools.md / .en.md # TCP CommandServer, MCP, HpInterOp
 ├── PrimU/                           # Main C++ emulator project
@@ -174,8 +176,9 @@ PrimeU2/
 │   ├── SvcDispatcher.cpp/h          # UC_HOOK_INTR SVC dispatcher
 │   ├── Services.cpp/h, handlers.h, Marshal.h, interrupts.h
 │   ├── svc_common.cpp/h             # VMPath & VFileSystem infrastructure
-│   ├── svc_filesystem.cpp           # File I/O, directories, INI, wildcard search
-│   ├── svc_system.cpp               # LCD, heap, time, power, INTC, input, DeviceIoControl
+│   ├── svc_filesystem.cpp           # File I/O, POSIX I/O, dirs, disks, INI, wildcard search
+│   ├── svc_gdi.cpp                  # 2D GDI drawing, pens, clipping, images & LCD buffer
+│   ├── svc_system.cpp               # LCD, heap, time, encoding, PE/modules, events, clipboard
 │   ├── svc_thread.cpp               # Threading & sync primitive handlers
 │   ├── FaultHandler.cpp/h           # Memory fault hook & Capstone stack trace
 │   ├── GdbStub.cpp/h                # Remote GDB RSP server (port 2345)

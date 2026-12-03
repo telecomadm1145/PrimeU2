@@ -1,4 +1,4 @@
-﻿// PE Loader for ARM (PE32) with: 
+// PE Loader for ARM (PE32) with: 
 //  - import by ordinal support
 //  - Thumb-aware stubs (unresolved imports get Thumb stubs by default)
 //  - fixed redirection/recursion logic for loading dependencies
@@ -168,18 +168,21 @@ static void ParseAndFillExports(PEImage& img, const std::vector<uint8_t>& fileBu
         // fill ordinal map for all exported functions
         for (uint32_t i = 0; i < expPtr->NumberOfFunctions; ++i) {
             uint32_t funcRVA = addrOfFunctions[i];
+            if (funcRVA == 0) continue;
             uint32_t funcVA = img.actualImageBase + funcRVA;
             uint32_t ord = base + i;
             img.exportsByOrdinal[ord] = funcVA;
         }
     }
-    if (addrOfNameRVAs && addrOfNameOrdinals) {
+    if (addrOfFunctions && addrOfNameRVAs && addrOfNameOrdinals) {
         for (uint32_t i = 0; i < expPtr->NumberOfNames; ++i) {
             uint32_t nameRVA = addrOfNameRVAs[i];
             char* namePtr = reinterpret_cast<char*>(HostPtrForVA(img, img.actualImageBase + nameRVA));
             if (!namePtr) continue;
             uint16_t ordIndex = addrOfNameOrdinals[i];
+            if (ordIndex >= expPtr->NumberOfFunctions) continue;
             uint32_t funcRVA = addrOfFunctions[ordIndex];
+            if (funcRVA == 0) continue;
             uint32_t funcVA = img.actualImageBase + funcRVA;
             img.exportsByName[std::string(namePtr)] = funcVA;
         }
@@ -445,6 +448,65 @@ std::shared_ptr<PEImage> GetPEImageByHandle(uint32_t handle) {
         }
     }
     return nullptr;
+}
+
+static std::string ExtractLowerFilename(const std::string& p) {
+    size_t pos = p.find_last_of("\\/");
+    std::string base = (pos != std::string::npos) ? p.substr(pos + 1) : p;
+    return ToLower(base);
+}
+
+std::shared_ptr<PEImage> GetPEImageByName(const std::string& nameOrPath) {
+    std::string target = nameOrPath.empty() ? runningApplicationImagePath : nameOrPath;
+    if (target.empty()) return nullptr;
+
+    std::string fname = ExtractLowerFilename(target);
+    auto tryKey = [](const std::string& key) -> std::shared_ptr<PEImage> {
+        auto it = g_loadedPEImages.find(key);
+        if (it != g_loadedPEImages.end() && it->second) return it->second;
+        return nullptr;
+    };
+
+    if (auto found = tryKey(fname)) return found;
+    if (!nameOrPath.empty() && fname.find('.') == std::string::npos) {
+        if (auto found = tryKey(fname + ".dll")) return found;
+        if (auto found = tryKey(fname + ".exe")) return found;
+    }
+
+    for (const auto& pair : g_loadedPEImages) {
+        auto img = pair.second;
+        if (!img) continue;
+        if (ExtractLowerFilename(img->path) == fname) return img;
+    }
+    return nullptr;
+}
+
+uint32_t ResolvePEExportByName(uint32_t hModule, const char* procName) {
+    if (!hModule || !procName) return 0;
+    auto img = GetPEImageByHandle(hModule);
+    if (!img) return 0;
+    auto it = img->exportsByName.find(procName);
+    if (it != img->exportsByName.end()) return it->second;
+    return 0;
+}
+
+uint32_t ResolvePEExportByOrdinal(uint32_t hModule, uint32_t ordinal) {
+    if (!hModule) return 0;
+    auto img = GetPEImageByHandle(hModule);
+    if (!img) return 0;
+    auto it = img->exportsByOrdinal.find(ordinal);
+    if (it != img->exportsByOrdinal.end()) return it->second;
+    return 0;
+}
+
+int HostMultiByteToWideChar(uint32_t codePage, const char* src, int cbSrc, wchar_t* dst, int cchDst) {
+    if (!src) return 0;
+    return ::MultiByteToWideChar(static_cast<UINT>(codePage), 0, src, cbSrc, dst, cchDst);
+}
+
+int HostWideCharToMultiByte(uint32_t codePage, const wchar_t* src, int cchSrc, char* dst, int cbDst) {
+    if (!src) return 0;
+    return ::WideCharToMultiByte(static_cast<UINT>(codePage), 0, src, cchSrc, dst, cbDst, nullptr, nullptr);
 }
 
 std::string runningApplicationImagePath;

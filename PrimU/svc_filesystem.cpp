@@ -3,10 +3,12 @@
 
 #include <chrono>
 #include <ctime>
+#include <cwchar>
 #include <fstream>
 #include <iostream>
 #include <vector>
 
+#include "Thread.h"
 #include "ThreadHandler.h"
 #include "executor.h"
 
@@ -66,6 +68,64 @@ static uint32_t filesize_impl(uint32_t handle) {
 }
 uint32_t _filesize(SystemServiceArguments *args) {
   return AutoBind<decltype(filesize_impl)>::thunk<filesize_impl>(args);
+}
+
+static uint32_t fflush_impl(uint32_t handle) {
+  return static_cast<uint32_t>(VFileSystem::instance().flush(handle));
+}
+uint32_t __fflush(SystemServiceArguments *args) {
+  return AutoBind<decltype(fflush_impl)>::thunk<fflush_impl>(args);
+}
+
+uint32_t _fflushall(SystemServiceArguments *args) {
+  (void)args;
+  return static_cast<uint32_t>(VFileSystem::instance().flushAll());
+}
+
+static uint32_t rewind_impl(uint32_t handle) {
+  return static_cast<uint32_t>(VFileSystem::instance().rewind(handle));
+}
+uint32_t _rewind(SystemServiceArguments *args) {
+  return AutoBind<decltype(rewind_impl)>::thunk<rewind_impl>(args);
+}
+
+static uint32_t feof_impl(uint32_t handle) {
+  return static_cast<uint32_t>(VFileSystem::instance().eof(handle));
+}
+uint32_t _feof(SystemServiceArguments *args) {
+  return AutoBind<decltype(feof_impl)>::thunk<feof_impl>(args);
+}
+
+static uint32_t fgetc_impl(uint32_t handle) {
+  return static_cast<uint32_t>(VFileSystem::instance().getc(handle));
+}
+uint32_t _fgetc(SystemServiceArguments *args) {
+  return AutoBind<decltype(fgetc_impl)>::thunk<fgetc_impl>(args);
+}
+
+uint32_t _fgets(SystemServiceArguments *args) {
+  VirtPtr buf_vptr = args->r0;
+  int n = static_cast<int>(args->r1);
+  uint32_t handle = args->r2;
+  char *buf = buf_vptr ? __GET(char *, buf_vptr) : nullptr;
+  if (!buf || n <= 0 || handle == 0)
+    return 0;
+  char *res = VFileSystem::instance().gets(handle, buf, n);
+  return res ? buf_vptr : 0;
+}
+
+static uint32_t fputc_impl(int ch, uint32_t handle) {
+  return static_cast<uint32_t>(VFileSystem::instance().putc(handle, ch));
+}
+uint32_t _fputc(SystemServiceArguments *args) {
+  return AutoBind<decltype(fputc_impl)>::thunk<fputc_impl>(args);
+}
+
+static uint32_t fputs_impl(const char *str, uint32_t handle) {
+  return static_cast<uint32_t>(VFileSystem::instance().puts(handle, str));
+}
+uint32_t _fputs(SystemServiceArguments *args) {
+  return AutoBind<decltype(fputs_impl)>::thunk<fputs_impl>(args);
 }
 
 // ================================================================
@@ -158,6 +218,133 @@ uint32_t _wremove(SystemServiceArguments *args) {
     printf("    +_wremove exception: %s\n", e.what());
     return (uint32_t)-1;
   }
+}
+
+uint32_t _armdir(SystemServiceArguments *args) {
+  VMPath::init();
+  const char *vmname = __GET(char *, args->r0);
+  if (!vmname || !*vmname)
+    return (uint32_t)-1;
+  std::wstring hostPath = VMPath::utf8_to_wstr(VMPath::toHost(vmname));
+  std::error_code ec;
+  if (!fs::is_directory(fs::path(hostPath), ec))
+    return (uint32_t)-1;
+  bool removed = fs::remove(fs::path(hostPath), ec);
+  return (removed && !ec) ? 0u : (uint32_t)-1;
+}
+
+static char disk_index_to_char_helper(int drive) {
+  if (drive == 0)
+    return 'C';
+  if (drive == 1)
+    return 'A';
+  if (drive == 2)
+    return 'B';
+  if (drive >= 3 && drive < 26)
+    return static_cast<char>('A' + drive);
+  return 0;
+}
+
+static int char_to_disk_index_helper(char ch) {
+  char u = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+  if (u == 'C')
+    return 0;
+  if (u == 'A')
+    return 1;
+  if (u == 'B')
+    return 2;
+  if (u >= 'D' && u <= 'Z')
+    return static_cast<int>(u - 'A');
+  return -1;
+}
+
+static uint32_t agetcurdir_impl(int drive, char *buf) {
+  if (!buf)
+    return (uint32_t)-1;
+  char ch = (drive == 0) ? VMPath::getCurrentDrive()
+                         : disk_index_to_char_helper(drive);
+  if (!ch || !VMPath::isDriveAvailable(ch))
+    return (uint32_t)-1;
+  std::string dir = VMPath::getCurDir(ch);
+  std::strcpy(buf, dir.c_str());
+  return 0;
+}
+uint32_t _agetcurdir(SystemServiceArguments *args) {
+  return AutoBind<decltype(agetcurdir_impl)>::thunk<agetcurdir_impl>(args);
+}
+
+static uint32_t arename_impl(const char *oldname, const char *newname) {
+  VMPath::init();
+  if (!oldname || !*oldname || !newname || !*newname)
+    return (uint32_t)-1;
+  std::wstring hostOld = VMPath::utf8_to_wstr(VMPath::toHost(oldname));
+  std::wstring hostNew = VMPath::utf8_to_wstr(VMPath::toHost(newname));
+  std::error_code ec;
+  fs::rename(fs::path(hostOld), fs::path(hostNew), ec);
+  return ec ? (uint32_t)-1 : 0u;
+}
+uint32_t _arename(SystemServiceArguments *args) {
+  return AutoBind<decltype(arename_impl)>::thunk<arename_impl>(args);
+}
+
+static uint32_t wrename_impl(const wchar_t *oldname, const wchar_t *newname) {
+  VMPath::init();
+  if (!oldname || !*oldname || !newname || !*newname)
+    return (uint32_t)-1;
+  std::wstring hostOld = VMPath::toHostW(oldname);
+  std::wstring hostNew = VMPath::toHostW(newname);
+  std::error_code ec;
+  fs::rename(fs::path(hostOld), fs::path(hostNew), ec);
+  return ec ? (uint32_t)-1 : 0u;
+}
+uint32_t _wrename(SystemServiceArguments *args) {
+  return AutoBind<decltype(wrename_impl)>::thunk<wrename_impl>(args);
+}
+
+static uint32_t afgetattr_impl(const char *path) {
+  VMPath::init();
+  if (!path || !*path)
+    return (uint32_t)-1;
+  std::wstring hostPath = VMPath::utf8_to_wstr(VMPath::toHost(path));
+  return static_cast<uint32_t>(VFileSystem::instance().getAttributesW(hostPath));
+}
+uint32_t _afgetattr(SystemServiceArguments *args) {
+  return AutoBind<decltype(afgetattr_impl)>::thunk<afgetattr_impl>(args);
+}
+
+static uint32_t wfgetattr_impl(const wchar_t *path) {
+  VMPath::init();
+  if (!path || !*path)
+    return (uint32_t)-1;
+  std::wstring hostPath = VMPath::toHostW(path);
+  return static_cast<uint32_t>(VFileSystem::instance().getAttributesW(hostPath));
+}
+uint32_t _wfgetattr(SystemServiceArguments *args) {
+  return AutoBind<decltype(wfgetattr_impl)>::thunk<wfgetattr_impl>(args);
+}
+
+static uint32_t afsetattr_impl(const char *path, int attrib) {
+  VMPath::init();
+  if (!path || !*path)
+    return (uint32_t)-1;
+  std::wstring hostPath = VMPath::utf8_to_wstr(VMPath::toHost(path));
+  return static_cast<uint32_t>(
+      VFileSystem::instance().setAttributesW(hostPath, attrib));
+}
+uint32_t _afsetattr(SystemServiceArguments *args) {
+  return AutoBind<decltype(afsetattr_impl)>::thunk<afsetattr_impl>(args);
+}
+
+static uint32_t wfsetattr_impl(const wchar_t *path, int attrib) {
+  VMPath::init();
+  if (!path || !*path)
+    return (uint32_t)-1;
+  std::wstring hostPath = VMPath::toHostW(path);
+  return static_cast<uint32_t>(
+      VFileSystem::instance().setAttributesW(hostPath, attrib));
+}
+uint32_t _wfsetattr(SystemServiceArguments *args) {
+  return AutoBind<decltype(wfsetattr_impl)>::thunk<wfsetattr_impl>(args);
 }
 
 // ================================================================
@@ -842,4 +1029,376 @@ uint32_t _afnmerge(SystemServiceArguments *args) {
   std::replace(out.begin(), out.end(), '/', '\\');
   std::strcpy(outPath, out.c_str());
   return 0;
+}
+
+static uint32_t wfnsplit_impl(const wchar_t *path, wchar_t *drive,
+                              wchar_t *dir, wchar_t *name, wchar_t *ext) {
+  if (drive)
+    drive[0] = L'\0';
+  if (dir)
+    dir[0] = L'\0';
+  if (name)
+    name[0] = L'\0';
+  if (ext)
+    ext[0] = L'\0';
+
+  if (!path)
+    return 0xFFFFu;
+  if (!path[0])
+    return 0u;
+
+  std::wstring s(path);
+  if (s.size() >= 0x104)
+    return 0xFFFFu;
+
+  std::replace(s.begin(), s.end(), L'/', L'\\');
+
+  size_t last_slash = s.find_last_of(L'\\');
+  size_t last_dot = s.find_last_of(L'.');
+  size_t first_star = s.find(L'*');
+  size_t last_star = s.find_last_of(L'*');
+  size_t first_q = s.find(L'?');
+  size_t last_q = s.find_last_of(L'?');
+
+  if (last_slash != std::wstring::npos) {
+    if ((first_star != std::wstring::npos && first_star < last_slash) ||
+        (first_q != std::wstring::npos && first_q < last_slash)) {
+      return 0xFFFFu;
+    }
+  }
+
+  size_t effective_dot =
+      (last_dot == std::wstring::npos ||
+       (last_slash != std::wstring::npos && last_dot < last_slash))
+          ? s.size()
+          : last_dot;
+
+  uint32_t flags = 0;
+  if (first_star != std::wstring::npos || first_q != std::wstring::npos)
+    flags |= 0x10u; // WILDCARDS
+  if ((last_star != std::wstring::npos && last_star > effective_dot) ||
+      (last_q != std::wstring::npos && last_q > effective_dot))
+    flags |= 0x20u; // WILD_EXT
+
+  size_t pos = 0;
+  if (s.size() >= 2 && static_cast<unsigned int>(s[0]) < 0x80 &&
+      s[1] == L':') {
+    if (drive) {
+      drive[0] = s[0];
+      drive[1] = L':';
+      drive[2] = L'\0';
+    }
+    flags |= 0x01u; // DRIVE
+    pos = 2;
+  }
+
+  std::wstring dir_str, filename;
+  if (last_slash == std::wstring::npos || last_slash < pos) {
+    filename = s.substr(pos);
+  } else {
+    dir_str = s.substr(pos, last_slash - pos + 1);
+    filename = s.substr(last_slash + 1);
+  }
+
+  if (!dir_str.empty()) {
+    if (dir)
+      std::wcscpy(dir, dir_str.c_str());
+    flags |= 0x02u; // DIRECTORY
+  }
+
+  std::wstring name_str, ext_str;
+  if (!filename.empty()) {
+    size_t fn_dot = filename.find_last_of(L'.');
+    if (fn_dot == std::wstring::npos) {
+      name_str = filename;
+    } else {
+      name_str = filename.substr(0, fn_dot);
+      ext_str = filename.substr(fn_dot);
+    }
+    if (!name_str.empty() && name)
+      std::wcscpy(name, name_str.c_str());
+    flags |= 0x04u; // FILENAME
+    if (!ext_str.empty()) {
+      if (ext)
+        std::wcscpy(ext, ext_str.c_str());
+      flags |= 0x08u; // EXTENSION
+    }
+  }
+
+  return flags;
+}
+uint32_t _wfnsplit(SystemServiceArguments *args) {
+  return AutoBind<decltype(wfnsplit_impl)>::thunk<wfnsplit_impl>(args);
+}
+
+static uint32_t wfnmerge_impl(wchar_t *outPath, const wchar_t *drive,
+                              const wchar_t *dir, const wchar_t *name,
+                              const wchar_t *ext) {
+  if (!outPath)
+    return (uint32_t)-1;
+
+  std::wstring out;
+  if (drive && drive[0]) {
+    std::wstring drv(drive);
+    if (drv.size() == 1 && static_cast<unsigned int>(drv[0]) < 0x80 &&
+        std::isalpha(static_cast<unsigned char>(drv[0]))) {
+      drv.push_back(L':');
+    }
+    out += drv;
+    if (out.back() != L'\\' && out.back() != L'/')
+      out.push_back(L'\\');
+  }
+  if (dir && dir[0]) {
+    std::wstring d(dir);
+    std::replace(d.begin(), d.end(), L'/', L'\\');
+    if (!out.empty() && d[0] == L'\\')
+      d.erase(d.begin());
+    out += d;
+    if (!out.empty() && out.back() != L'\\')
+      out.push_back(L'\\');
+  }
+  if (name && name[0])
+    out += name;
+  if (ext && ext[0]) {
+    std::wstring e(ext);
+    if (e[0] != L'.')
+      out.push_back(L'.');
+    out += e;
+  }
+  std::replace(out.begin(), out.end(), L'/', L'\\');
+  if (out.size() >= 0x104)
+    return (uint32_t)-1;
+  std::wcscpy(outPath, out.c_str());
+  return 0;
+}
+uint32_t _wfnmerge(SystemServiceArguments *args) {
+  return AutoBind<decltype(wfnmerge_impl)>::thunk<wfnmerge_impl>(args);
+}
+
+// ================================================================
+//  磁盘操作 (disk ops)
+// ================================================================
+
+uint32_t _isformateddisk(SystemServiceArguments *args) {
+  int drive = static_cast<int>(args->r0);
+  char ch = disk_index_to_char_helper(drive);
+  if (!ch || !VMPath::isDriveAvailable(ch))
+    return (uint32_t)-1;
+  return 0;
+}
+
+uint32_t _getfattype(SystemServiceArguments *args) {
+  int drive = static_cast<int>(args->r0);
+  char ch = disk_index_to_char_helper(drive);
+  if (!ch || !VMPath::isDriveAvailable(ch))
+    return 0xFFu;
+  return 0x0Bu; // FAT32
+}
+
+uint32_t _setdisk(SystemServiceArguments *args) {
+  int drive = static_cast<int>(args->r0);
+  char ch = disk_index_to_char_helper(drive);
+  if (!ch)
+    return (uint32_t)-1;
+  return VMPath::setCurrentDrive(ch) ? 0u : (uint32_t)-1;
+}
+
+uint32_t _getdisk(SystemServiceArguments *args) {
+  (void)args;
+  int idx = char_to_disk_index_helper(VMPath::getCurrentDrive());
+  return static_cast<uint32_t>(idx);
+}
+
+uint32_t _getdiskchar(SystemServiceArguments *args) {
+  int drive = static_cast<int>(args->r0);
+  if (drive == 0)
+    return static_cast<uint32_t>('C');
+  if (drive == 1)
+    return static_cast<uint32_t>('A');
+  if (drive == 2)
+    return static_cast<uint32_t>('B');
+  return static_cast<uint32_t>(('A' + drive) & 0xFF);
+}
+
+uint32_t _setdiskchar(SystemServiceArguments *args) {
+  char ch = static_cast<char>(args->r0 & 0xFF);
+  return VMPath::setCurrentDrive(ch) ? 0u : (uint32_t)-1;
+}
+
+uint32_t _getdisknum(SystemServiceArguments *args) {
+  (void)args;
+  uint32_t count = 0;
+  for (int i = 0; i < 26; ++i) {
+    if (VMPath::isDriveAvailable(static_cast<char>('A' + i)))
+      ++count;
+  }
+  return count;
+}
+
+// ================================================================
+//  POSIX 低级文件 I/O (SDKLIB 0x102D1..0x102E3)
+// ================================================================
+
+static void write_r1_high32(uint32_t hi) {
+  Thread *cur = sThreadHandler->GetCurrentThread();
+  if (uc_engine *uc = cur ? cur->engine() : sExecutor->GetUcInstance()) {
+    uc_reg_write(uc, UC_ARM_REG_R1, &hi);
+  }
+}
+
+uint32_t mount_file_disk(SystemServiceArguments *args) {
+  uint32_t *info = args->r0 ? __GET(uint32_t *, args->r0) : nullptr;
+  if (!info || info[0] != 0x80)
+    return (uint32_t)-1;
+  printf("    +mount_file_disk: block image mount not supported on host VFS\n");
+  return (uint32_t)-1;
+}
+
+uint32_t umount_file_disk(SystemServiceArguments *args) {
+  uint32_t *info = args->r0 ? __GET(uint32_t *, args->r0) : nullptr;
+  if (!info || info[0] != 0x80)
+    return (uint32_t)-1;
+  info[0x18 / 4] = 0;
+  return 0;
+}
+
+static uint32_t posix_open_impl(const char *path, int oflag, int pmode) {
+  return static_cast<uint32_t>(
+      VFileSystem::instance().posixOpen(path, oflag, pmode));
+}
+uint32_t __open(SystemServiceArguments *args) {
+  return AutoBind<decltype(posix_open_impl)>::thunk<posix_open_impl>(args);
+}
+
+static uint32_t posix_wopen_impl(const wchar_t *path, int oflag, int pmode) {
+  return static_cast<uint32_t>(
+      VFileSystem::instance().posixOpenW(path, oflag, pmode));
+}
+uint32_t __wopen(SystemServiceArguments *args) {
+  return AutoBind<decltype(posix_wopen_impl)>::thunk<posix_wopen_impl>(args);
+}
+
+static uint32_t posix_creat_impl(const char *path, int pmode) {
+  constexpr int kCreatFlags = 0x0001 | 0x0100 | 0x0200 | 0x8000;
+  return static_cast<uint32_t>(
+      VFileSystem::instance().posixOpen(path, kCreatFlags, pmode));
+}
+uint32_t __creat(SystemServiceArguments *args) {
+  return AutoBind<decltype(posix_creat_impl)>::thunk<posix_creat_impl>(args);
+}
+
+static uint32_t posix_wcreat_impl(const wchar_t *path, int pmode) {
+  constexpr int kCreatFlags = 0x0001 | 0x0100 | 0x0200 | 0x8000;
+  return static_cast<uint32_t>(
+      VFileSystem::instance().posixOpenW(path, kCreatFlags, pmode));
+}
+uint32_t __wcreat(SystemServiceArguments *args) {
+  return AutoBind<decltype(posix_wcreat_impl)>::thunk<posix_wcreat_impl>(args);
+}
+
+static uint32_t posix_close_impl(int fd) {
+  return static_cast<uint32_t>(VFileSystem::instance().posixClose(fd));
+}
+uint32_t __close(SystemServiceArguments *args) {
+  return AutoBind<decltype(posix_close_impl)>::thunk<posix_close_impl>(args);
+}
+
+static uint32_t posix_commit_impl(int fd) {
+  return static_cast<uint32_t>(VFileSystem::instance().posixCommit(fd));
+}
+uint32_t __commit(SystemServiceArguments *args) {
+  return AutoBind<decltype(posix_commit_impl)>::thunk<posix_commit_impl>(args);
+}
+
+static uint32_t posix_dup_impl(int fd) {
+  return static_cast<uint32_t>(VFileSystem::instance().posixDup(fd));
+}
+uint32_t __dup(SystemServiceArguments *args) {
+  return AutoBind<decltype(posix_dup_impl)>::thunk<posix_dup_impl>(args);
+}
+
+static uint32_t posix_eof_impl(int fd) {
+  return static_cast<uint32_t>(VFileSystem::instance().posixEof(fd));
+}
+uint32_t __eof(SystemServiceArguments *args) {
+  return AutoBind<decltype(posix_eof_impl)>::thunk<posix_eof_impl>(args);
+}
+
+static uint32_t posix_get_errno_impl(int *pValue) {
+  if (!pValue)
+    return static_cast<uint32_t>(-22); // -EINVAL
+  *pValue = VFileSystem::instance().getPosixErrno();
+  return 0;
+}
+uint32_t __get_errno(SystemServiceArguments *args) {
+  return AutoBind<decltype(posix_get_errno_impl)>::thunk<posix_get_errno_impl>(
+      args);
+}
+
+static uint32_t posix_set_errno_impl(int value) {
+  VFileSystem::instance().setPosixErrno(value);
+  return 0;
+}
+uint32_t __set_errno(SystemServiceArguments *args) {
+  return AutoBind<decltype(posix_set_errno_impl)>::thunk<posix_set_errno_impl>(
+      args);
+}
+
+static uint32_t posix_lseek_impl(int fd, int32_t offset, int origin) {
+  int64_t pos = VFileSystem::instance().posixLseek(
+      fd, static_cast<int64_t>(offset), origin);
+  return (pos < 0) ? (uint32_t)-1 : static_cast<uint32_t>(pos);
+}
+uint32_t __lseek(SystemServiceArguments *args) {
+  return AutoBind<decltype(posix_lseek_impl)>::thunk<posix_lseek_impl>(args);
+}
+
+uint32_t __lseeki64(SystemServiceArguments *args) {
+  int fd = static_cast<int>(args->r0);
+  int64_t offset = static_cast<int64_t>(
+      (static_cast<uint64_t>(args->r2) << 32) | args->r1);
+  int origin = static_cast<int>(args->r3);
+  int64_t pos = VFileSystem::instance().posixLseek(fd, offset, origin);
+  uint64_t u = static_cast<uint64_t>(pos);
+  write_r1_high32(static_cast<uint32_t>(u >> 32));
+  return static_cast<uint32_t>(u & 0xFFFFFFFFu);
+}
+
+static uint32_t posix_read_impl(int fd, void *buf, unsigned int count) {
+  return static_cast<uint32_t>(
+      VFileSystem::instance().posixRead(fd, buf, count));
+}
+uint32_t __read(SystemServiceArguments *args) {
+  return AutoBind<decltype(posix_read_impl)>::thunk<posix_read_impl>(args);
+}
+
+static uint32_t posix_write_impl(int fd, const void *buf, unsigned int count) {
+  return static_cast<uint32_t>(
+      VFileSystem::instance().posixWrite(fd, buf, count));
+}
+uint32_t __write(SystemServiceArguments *args) {
+  return AutoBind<decltype(posix_write_impl)>::thunk<posix_write_impl>(args);
+}
+
+static uint32_t posix_tell_impl(int fd) {
+  int64_t pos = VFileSystem::instance().posixTell(fd);
+  return (pos < 0) ? (uint32_t)-1 : static_cast<uint32_t>(pos);
+}
+uint32_t __tell(SystemServiceArguments *args) {
+  return AutoBind<decltype(posix_tell_impl)>::thunk<posix_tell_impl>(args);
+}
+
+uint32_t __telli64(SystemServiceArguments *args) {
+  int fd = static_cast<int>(args->r0);
+  int64_t pos = VFileSystem::instance().posixTell(fd);
+  uint64_t u = static_cast<uint64_t>(pos);
+  write_r1_high32(static_cast<uint32_t>(u >> 32));
+  return static_cast<uint32_t>(u & 0xFFFFFFFFu);
+}
+
+uint32_t __truncate(SystemServiceArguments *args) {
+  int fd = static_cast<int>(args->r0);
+  int64_t size = static_cast<int64_t>(
+      (static_cast<uint64_t>(args->r2) << 32) | args->r1);
+  return static_cast<uint32_t>(VFileSystem::instance().posixTruncate(fd, size));
 }

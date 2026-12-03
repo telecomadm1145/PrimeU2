@@ -33,6 +33,7 @@
 | 文档 | 内容 |
 |---|---|
 | [架构与内部实现](docs/architecture.md) | 总体架构、虚拟内存布局、1:1 线程模型、中断/定时器、SVC 分发、VFS 与虚拟设备 |
+| [内核反编译与子系统分析](docs/kernel-analysis.md) | `PRIME_OS.ROM` 内存映射、启动链、12 个内置子系统、双 SWI 表（`SDKLIB` / `KRNLLIB`）与 ABI 分析 |
 | [调试与远程 GDB 指南](docs/debugging.md) | 远程 GDB Stub（`:2345`）、ImGui 调试工作台（SVC/Block/Memory/Component Tree）与 FaultHandler |
 | [远程控制、MCP 与管道桥接](docs/remote-and-tools.md) | TCP CommandServer（`:4321`）、`mcp_server.py` 8 个 MCP 工具与 `HpInterOp` 管道桥接 |
 
@@ -157,6 +158,7 @@ PrimeU2/
 ├── event_handler.h                  # 逆向分析参考头文件
 ├── docs/                            # 详细技术文档
 │   ├── architecture.md / .en.md     # 架构、内存布局、线程、中断/定时器、VFS
+│   ├── kernel-analysis.md / .en.md  # PRIME_OS.ROM 完整反编译与子系统分析
 │   ├── debugging.md / .en.md        # GDB Stub、ImGui 调试面板、FaultHandler
 │   └── remote-and-tools.md / .en.md # TCP CommandServer、MCP、HpInterOp
 ├── PrimU/                           # 主模拟器 C++ 工程
@@ -174,8 +176,9 @@ PrimeU2/
 │   ├── SvcDispatcher.cpp/h          # UC_HOOK_INTR SVC 分发器
 │   ├── Services.cpp/h, handlers.h, Marshal.h, interrupts.h
 │   ├── svc_common.cpp/h             # VMPath 与 VFileSystem 基础设施
-│   ├── svc_filesystem.cpp           # 文件 I/O、目录、INI、通配符查找
-│   ├── svc_system.cpp               # LCD、堆、时间、电源、中断、输入、DeviceIoControl
+│   ├── svc_filesystem.cpp           # 文件 I/O、POSIX I/O、目录、磁盘、INI、通配符查找
+│   ├── svc_gdi.cpp                  # 2D GDI 绘图、笔刷、区域裁剪与位图/屏幕缓冲
+│   ├── svc_system.cpp               # LCD、堆、时间、编码、模块/PE、事件、剪贴板
 │   ├── svc_thread.cpp               # 线程与同步原语 handler
 │   ├── FaultHandler.cpp/h           # 内存故障捕获与 Capstone 反汇编/调用栈回溯
 │   ├── GdbStub.cpp/h                # 远程 GDB RSP 调试服务端（端口 2345）

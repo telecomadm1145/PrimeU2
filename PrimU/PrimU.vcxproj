@@ -239,6 +239,7 @@
     <ClCompile Include="SvcDispatcher.cpp" />
     <ClCompile Include="svc_common.cpp" />
     <ClCompile Include="svc_filesystem.cpp" />
+    <ClCompile Include="svc_gdi.cpp" />
     <ClCompile Include="svc_thread.cpp" />
     <ClCompile Include="svc_system.cpp" />
     <ClCompile Include="MemoryBlock.cpp" />

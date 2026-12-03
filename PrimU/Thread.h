@@ -1,10 +1,13 @@
-﻿#ifndef THREAD_H
+#ifndef THREAD_H
 #define THREAD_H
 
 #include "SyncPrimitives.h"
 #include "executor.h"
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <mutex>
 #include <optional>
 #include <thread>
 #include <unicorn/unicorn.h>
@@ -15,17 +18,44 @@ inline thread_local Thread *currentThread = nullptr;
 
 class Thread {
 public:
-  Thread(VirtPtr start, uint32_t arg, uint8_t priority, size_t stackSize);
+  Thread(VirtPtr start, uint32_t arg, uint8_t priority, size_t stackSize,
+         bool deferStart = false);
   ~Thread();
 
   /// Start the native std::thread that runs ThreadProc().
   void Start();
 
-  /// Sleep this thread natively.
+  /// Sleep this thread natively (interruptible by WakeUp / Terminate).
   void Sleep(uint32_t time);
+
+  /// Suspend execution (blocks before next uc_emu_start, stops running engine).
+  bool Suspend();
+
+  /// Resume a suspended thread. Returns true if the thread was suspended.
+  bool Resume();
+
+  /// Wake a sleeping or suspended thread. Returns true if the thread was woken.
+  bool WakeUp();
+
+  /// Mark thread terminated, wake if suspended/sleeping, and stop uc_engine.
+  void Terminate(int32_t exitCode = 0);
+
+  bool IsSuspended() const;
+  bool IsTerminated() const;
+  int32_t GetExitCode() const;
 
   void SetPriority(uint8_t priority) { _priority = priority; }
   uint8_t GetPriority() const { return _priority; }
+
+  void SetLastError(uint32_t err);
+  uint32_t GetLastError() const;
+
+  void SetGuestDescriptor(VirtPtr desc) {
+    _guestDesc.store(desc, std::memory_order_release);
+  }
+  VirtPtr GetGuestDescriptor() const {
+    return _guestDesc.load(std::memory_order_acquire);
+  }
 
   /// Execute arbitrary guest code on this thread's uc_engine.
   /// Used by InterruptController to run ISRs, and by other subsystems
@@ -41,11 +71,14 @@ public:
 
 private:
   static int GenerateUniqueId();
+  static void BlockHookCallback(uc_engine *uc, uint64_t address, uint32_t size,
+                                void *user);
 
   void ThreadProc();
   bool MapSharedMemoryToLocalEngine();
 
-  uc_engine *_uc;
+  uc_engine *_uc = nullptr;
+  uc_hook _blockHook = 0;
   std::thread _nativeThread;
 
   bool inited = false;
@@ -53,11 +86,24 @@ private:
   uint8_t _priority;
   int _id;
   size_t _stackSize = 0x2000;
-  VirtPtr _stackAddr;
+  VirtPtr _stackAddr = 0;
 
   VirtPtr _startPc;
   uint32_t _startArg;
-  VirtPtr _startSp;
+  VirtPtr _startSp = 0;
+
+  std::atomic<uint32_t> _lastError{0};
+  std::atomic<VirtPtr> _guestDesc{0};
+  std::atomic<bool> _stopRequested{false};
+
+  mutable std::mutex _stateMutex;
+  std::condition_variable _stateCv;
+  bool _suspended = false;
+  bool _sleeping = false;
+  bool _wakeRequested = false;
+  bool _terminated = false;
+  int32_t _exitCode = 0;
+
   friend class ThreadManager;
 };
 

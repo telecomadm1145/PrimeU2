@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -370,12 +370,12 @@ public:
 // ----------------------------------------------------------------
 // 8.1  位置 -> 参数源描述符映射
 //      第 0~3 个参数 -> Reg<0>~Reg<3>
-//      第 4+  个参数 -> Stack<(N-4)*4>
+//      第 4+  个参数 -> Stack<(N-4)*4 + 8> (SVC stub 压入了 {r0, lr} 共 8 字节)
 // ----------------------------------------------------------------
 
 template <std::size_t N> struct PositionToSrc {
-  // N >= 4: 栈上，偏移 (N-4)*4
-  using type = Stack<static_cast<int>((N - 4) * 4)>;
+  // N >= 4: 栈上，偏移 (N-4)*4 + 8
+  using type = Stack<static_cast<int>((N - 4) * 4 + 8)>;
 };
 template <> struct PositionToSrc<0> {
   using type = Reg<0>;

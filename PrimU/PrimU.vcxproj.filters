@@ -239,6 +239,9 @@
     <ClCompile Include="svc_filesystem.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="svc_gdi.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="svc_thread.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
