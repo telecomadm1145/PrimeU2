@@ -1,6 +1,6 @@
-# 远程控制、MCP 服务端与 QuickTransfer 工具
+# 远程控制、MCP 服务端与管道桥接
 
-本文档介绍 PrimU2 的外部控制与数据传输工具链：**TCP CommandServer**、**Python MCP 服务端**、**HpInterOp 管道桥接** 以及 **QuickTransfer (.NET 8)**。
+本文档介绍 PrimU2 的外部控制与通信接口：**TCP CommandServer**、**Python MCP 服务端** 以及 **HpInterOp 命名管道桥接**。
 
 ---
 
@@ -53,39 +53,9 @@
 
 ---
 
-## 3. HpInterOp 管道桥接与 QuickTransfer
+## 3. HpInterOp 命名管道桥接
 
-### `HpInterOp` 命名管道桥接（[HpInterOp.cpp](../PrimU/HpInterOp.cpp)）
+源码位于 [HpInterOp.cpp](../PrimU/HpInterOp.cpp)。
 
 - 模拟器启动后在宿主机创建双向命名管道 **`\\.\pipe\primu`**（以 `TRANSPARENT` 透明模式传输 64 字节 USB 数据包）。
-- 当 guest 通过 `DeviceIoControl`（`USB` / `USBHOST`）发送或接收数据时，分别经 `usb_out_cb` 写入管道、或由工作线程从管道读取并调用 `usb_in_cb` 注入 guest。
-
-### `QuickTransfer` 工具（[QuickTransfer/](../QuickTransfer/Program.cs)）
-
-`QuickTransfer` 是解决方案内附带的 **.NET 8.0**（`net8.0`）USB / 管道文件传输与调试客户端工具，支持：
-
-1. **真实硬件 HID 模式（默认）**：自动扫描连接 HP Prime 真机（`VID=03F0`，`PID=1541` 或 `PID=2441`），可通过 `--dev=<path>` 指定设备路径。
-2. **模拟器管道模式（`--pipe`）**：连接 `\\.\pipe\primu` 与 PrimU2 模拟器通信。
-3. **本地测试桩模式（`stub`）**：启动本地命名管道测试服务端（默认管道名 `hpprime_debug`）。
-
-#### 常用命令
-
-```bash
-# 连接真机测试连通性
-QuickTransfer.exe ping
-
-# 通过命名管道连接 PrimU2 模拟器
-QuickTransfer.exe --pipe ping
-QuickTransfer.exe --pipe ls "/C/DATA/*"
-QuickTransfer.exe --pipe get "/C/DATA/test.hpprgm" ./test.hpprgm
-QuickTransfer.exe --pipe put ./test.hpprgm "/C/DATA/test.hpprgm"
-QuickTransfer.exe --pipe rm "/C/DATA/test.hpprgm"
-QuickTransfer.exe --pipe mkdir "/C/DATA/mydir"
-QuickTransfer.exe --pipe info "/C/DATA/test.hpprgm"
-
-# 高级调试命令（需设备/固件侧协议支持）
-QuickTransfer.exe [--pipe] readmem <hex_addr> <hex_len> [outfile]
-QuickTransfer.exe [--pipe] writemem <hex_addr> <file>
-QuickTransfer.exe [--pipe] log
-QuickTransfer.exe [--pipe] monitor
-```
+- 当 guest 通过 `DeviceIoControl`（`USB` / `USBHOST`）发送或接收数据时，分别经 `usb_out_cb` 写入管道、或由工作线程从管道读取并调用 `usb_in_cb` 注入 guest，实现与 PC 侧连接工具或外部宿主机程序的数据交互。

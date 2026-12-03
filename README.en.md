@@ -34,7 +34,7 @@ Core CPU emulation is powered by [Unicorn Engine](https://github.com/unicorn-eng
 |---|---|
 | [Architecture & Internals](docs/architecture.en.md) | System overview, virtual memory map, 1:1 threading, interrupt/timer controllers, SVC dispatch, VFS & virtual devices |
 | [Debugging & Remote GDB](docs/debugging.en.md) | Remote GDB Stub (`:2345`), ImGui debug workbench (SVC/Block/Memory/Component Tree), and FaultHandler |
-| [Remote Control, MCP & QuickTransfer](docs/remote-and-tools.en.md) | TCP CommandServer (`:4321`), `mcp_server.py` (8 MCP tools), `HpInterOp` pipe bridge, and `QuickTransfer` |
+| [Remote Control, MCP & Pipe Bridge](docs/remote-and-tools.en.md) | TCP CommandServer (`:4321`), `mcp_server.py` (8 MCP tools), and `HpInterOp` pipe bridge |
 
 ---
 
@@ -57,7 +57,6 @@ Core CPU emulation is powered by [Unicorn Engine](https://github.com/unicorn-eng
 | **Remote GDB Stub** | Built-in GDB RSP server (default port `2345`) with registers, memory, breakpoints, stepping, and multi-thread inspection |
 | **Debug Workbench & Faults** | ImGui tools (SVC log, memory editor, block log, Desktop Component RTTI explorer) + Capstone crash backtraces |
 | **TCP / MCP Automation** | Built-in TCP CommandServer (`127.0.0.1:4321`) + [mcp_server.py](mcp_server.py) exposing 8 MCP tools |
-| **QuickTransfer** | Companion .NET 8 CLI (`QuickTransfer/`) supporting native HID devices and `--pipe` emulator communication |
 
 ### ❌ Not Yet Implemented / Limitations
 
@@ -76,7 +75,6 @@ Core CPU emulation is powered by [Unicorn Engine](https://github.com/unicorn-eng
 
 - **OS:** Windows 10 / 11 (x64)
 - **IDE / Compiler:** Visual Studio 2022 or later (`v143` toolset, C++23 `/std:c++23`)
-- **Optional (for QuickTransfer):** .NET 8.0 SDK
 
 ### Third-Party Dependencies
 
@@ -160,7 +158,7 @@ PrimeU2/
 ├── docs/                            # Detailed technical documentation
 │   ├── architecture.md / .en.md     # Architecture, memory map, threading, INTC/timers, VFS
 │   ├── debugging.md / .en.md        # GDB Stub, ImGui workbench, FaultHandler
-│   └── remote-and-tools.md / .en.md # TCP CommandServer, MCP, HpInterOp, QuickTransfer
+│   └── remote-and-tools.md / .en.md # TCP CommandServer, MCP, HpInterOp
 ├── PrimU/                           # Main C++ emulator project
 │   ├── PrimU.cpp                    # Entry point
 │   ├── executor.cpp/h               # Core executor (memory init, GDB/INTC/TCP startup)
@@ -189,9 +187,6 @@ PrimeU2/
 │   ├── imgui*.cpp/h, imconfig.h, imstb_*.h, imgui_memory_editor.h
 │   ├── packages.config              # SDL2 NuGet configuration
 │   └── syscalls_sdk.json            # SVC ID ↔ name mapping
-├── QuickTransfer/                   # .NET 8 USB (HID / Named Pipe) transfer & debug CLI
-│   ├── QuickTransfer.csproj
-│   └── Program.cs
 ├── include/                         # unicorn / elfio / capstone headers
 ├── lib/                             # Pre-built unicorn / capstone libs & runtime DLLs
 └── LICENSE                          # GPL v2

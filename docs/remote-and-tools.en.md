@@ -1,6 +1,6 @@
-# Remote Control, MCP Server & QuickTransfer
+# Remote Control, MCP Server & Pipe Bridge
 
-This document describes PrimU2's external control and transfer toolchain: the **TCP CommandServer**, **Python MCP Server**, **HpInterOp Named Pipe Bridge**, and **QuickTransfer (.NET 8)**.
+This document describes PrimU2's external control and communication interfaces: the **TCP CommandServer**, **Python MCP Server**, and **HpInterOp Named Pipe Bridge**.
 
 ---
 
@@ -51,39 +51,9 @@ Add the following to your MCP client configuration (e.g. `claude_desktop_config.
 
 ---
 
-## 3. HpInterOp Pipe Bridge & QuickTransfer
+## 3. HpInterOp Named Pipe Bridge
 
-### `HpInterOp` Named Pipe Bridge ([HpInterOp.cpp](../PrimU/HpInterOp.cpp))
+Implemented in [HpInterOp.cpp](../PrimU/HpInterOp.cpp).
 
 - Creates a bidirectional Windows named pipe **`\\.\pipe\primu`** (passing 64-byte USB packets in `TRANSPARENT` mode).
-- Bridges guest `DeviceIoControl` (`USB` / `USBHOST`) bulk transfers (`usb_out_cb` / `usb_in_cb`) with host clients.
-
-### `QuickTransfer` ([QuickTransfer/](../QuickTransfer/Program.cs))
-
-A **.NET 8.0** (`net8.0`) CLI and client library included in `PrimU.sln` implementing a 64-byte packet protocol over three transports:
-
-1. **Native Windows HID (default)**: Auto-discovers physical HP Prime devices (`VID=03F0`, `PID=1541` or `PID=2441`), or accepts `--dev=<path>`.
-2. **Named Pipe (`--pipe`)**: Connects to `\\.\pipe\primu` exposed by PrimU2.
-3. **Local Debug Stub (`stub`)**: Launches a mock pipe server (`hpprime_debug`) backed by a local root directory.
-
-#### Usage Examples
-
-```bash
-# Test connectivity against a physical HP Prime over HID
-QuickTransfer.exe ping
-
-# Connect to PrimU2 via named pipe
-QuickTransfer.exe --pipe ping
-QuickTransfer.exe --pipe ls "/C/DATA/*"
-QuickTransfer.exe --pipe get "/C/DATA/test.hpprgm" ./test.hpprgm
-QuickTransfer.exe --pipe put ./test.hpprgm "/C/DATA/test.hpprgm"
-QuickTransfer.exe --pipe rm "/C/DATA/test.hpprgm"
-QuickTransfer.exe --pipe mkdir "/C/DATA/mydir"
-QuickTransfer.exe --pipe info "/C/DATA/test.hpprgm"
-
-# Advanced debug commands (requires firmware-side protocol support)
-QuickTransfer.exe [--pipe] readmem <hex_addr> <hex_len> [outfile]
-QuickTransfer.exe [--pipe] writemem <hex_addr> <file>
-QuickTransfer.exe [--pipe] log
-QuickTransfer.exe [--pipe] monitor
-```
+- Bridges guest `DeviceIoControl` (`USB` / `USBHOST`) bulk transfers (`usb_out_cb` / `usb_in_cb`) with host clients or PC connectivity tools.

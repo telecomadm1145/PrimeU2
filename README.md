@@ -34,7 +34,7 @@
 |---|---|
 | [架构与内部实现](docs/architecture.md) | 总体架构、虚拟内存布局、1:1 线程模型、中断/定时器、SVC 分发、VFS 与虚拟设备 |
 | [调试与远程 GDB 指南](docs/debugging.md) | 远程 GDB Stub（`:2345`）、ImGui 调试工作台（SVC/Block/Memory/Component Tree）与 FaultHandler |
-| [远程控制、MCP 与 QuickTransfer](docs/remote-and-tools.md) | TCP CommandServer（`:4321`）、`mcp_server.py` 8 个 MCP 工具、`HpInterOp` 管道桥接与 `QuickTransfer` |
+| [远程控制、MCP 与管道桥接](docs/remote-and-tools.md) | TCP CommandServer（`:4321`）、`mcp_server.py` 8 个 MCP 工具与 `HpInterOp` 管道桥接 |
 
 ---
 
@@ -57,7 +57,6 @@
 | **远程 GDB 调试** | 内置 GDB RSP Stub（默认端口 `2345`），支持寄存器、内存、断点、单步与多线程切换 |
 | **可视化调试与崩溃诊断** | ImGui 调试工作台（SVC 日志、内存编辑器、基本块追踪、Desktop 组件 RTTI 浏览器）+ Capstone 异常栈回溯 |
 | **TCP / MCP 自动化控制** | 内置 TCP CommandServer（`127.0.0.1:4321`）与 [mcp_server.py](mcp_server.py)（提供 8 个 MCP 工具） |
-| **QuickTransfer 工具** | 配套 .NET 8 CLI 客户端（`QuickTransfer/`），支持 HID 直连真机与 `--pipe` 管道调试模拟器 |
 
 ### ❌ 尚未实现 / 局限
 
@@ -76,7 +75,6 @@
 
 - **操作系统：** Windows 10 / 11（x64）
 - **IDE / 编译器：** Visual Studio 2022 或更高版本（平台工具集 `v143`，C++23 `/std:c++23`）
-- **可选（构建 QuickTransfer）：** .NET 8.0 SDK
 
 ### 第三方依赖
 
@@ -160,7 +158,7 @@ PrimeU2/
 ├── docs/                            # 详细技术文档
 │   ├── architecture.md / .en.md     # 架构、内存布局、线程、中断/定时器、VFS
 │   ├── debugging.md / .en.md        # GDB Stub、ImGui 调试面板、FaultHandler
-│   └── remote-and-tools.md / .en.md # TCP CommandServer、MCP、HpInterOp、QuickTransfer
+│   └── remote-and-tools.md / .en.md # TCP CommandServer、MCP、HpInterOp
 ├── PrimU/                           # 主模拟器 C++ 工程
 │   ├── PrimU.cpp                    # 程序入口
 │   ├── executor.cpp/h               # 核心执行器（初始化内存、启动 GDB/INTC/TCP 服务）
@@ -189,9 +187,6 @@ PrimeU2/
 │   ├── imgui*.cpp/h, imconfig.h, imstb_*.h, imgui_memory_editor.h
 │   ├── packages.config              # SDL2 NuGet 依赖配置
 │   └── syscalls_sdk.json            # SVC ID ↔ 名称映射表
-├── QuickTransfer/                   # .NET 8 USB (HID / Named Pipe) 文件传输与调试工具
-│   ├── QuickTransfer.csproj
-│   └── Program.cs
 ├── include/                         # unicorn / elfio / capstone 头文件
 ├── lib/                             # 预编译 unicorn / capstone 库及运行期 DLL
 └── LICENSE                          # GPL v2
