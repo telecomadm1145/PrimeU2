@@ -56,6 +56,26 @@ jobs:
             build/PrimU
             build/syscalls_sdk.json
 
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Install NDK
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" > /dev/null
+      - name: Fetch native dependencies
+        run: android/fetch-deps.sh
+      - name: Build APK
+        working-directory: android
+        run: ./gradlew --no-daemon assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PrimU-android
+          path: android/app/build/outputs/apk/release/*.apk
+
   windows:
     runs-on: windows-2022
     env:

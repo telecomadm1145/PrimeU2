@@ -15,7 +15,13 @@ file(GLOB PRIMU_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/PrimU/*.cpp)
 # stdafx.cpp only exists for MSVC precompiled headers.
 list(FILTER PRIMU_SOURCES EXCLUDE REGEX "/stdafx\\.cpp$")
 
-add_executable(PrimU ${PRIMU_SOURCES})
+if(ANDROID)
+  # Android: the app is libmain.so, loaded by SDL's Java SDLActivity.
+  add_library(PrimU SHARED ${PRIMU_SOURCES})
+  set_target_properties(PrimU PROPERTIES OUTPUT_NAME main)
+else()
+  add_executable(PrimU ${PRIMU_SOURCES})
+endif()
 target_include_directories(PrimU PRIVATE ${CMAKE_SOURCE_DIR}/PrimU)
 
 # Header-only ELFIO lives next to the bundled Windows unicorn/capstone headers
@@ -53,6 +59,28 @@ if(WIN32)
   add_custom_command(TARGET PrimU POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PRIMU_DLLS}
             $<TARGET_FILE_DIR:PrimU>)
+elseif(ANDROID)
+  # Dependencies are built from source (see android/fetch-deps.sh).
+  set(PRIMU_ANDROID_DEPS ${CMAKE_SOURCE_DIR}/android/deps CACHE PATH
+      "Directory holding SDL2, unicorn and capstone sources")
+  set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+  set(SDL_SHARED ON CACHE BOOL "" FORCE)
+  add_subdirectory(${PRIMU_ANDROID_DEPS}/SDL2 ${CMAKE_BINARY_DIR}/sdl2 EXCLUDE_FROM_ALL)
+  set(UNICORN_ARCH arm CACHE STRING "" FORCE)
+  set(UNICORN_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(BUILD_SHARED_LIBS OFF)
+  add_subdirectory(${PRIMU_ANDROID_DEPS}/unicorn ${CMAKE_BINARY_DIR}/unicorn EXCLUDE_FROM_ALL)
+  set(CAPSTONE_ARCHITECTURE_DEFAULT OFF CACHE BOOL "" FORCE)
+  set(CAPSTONE_ARM_SUPPORT ON CACHE BOOL "" FORCE)
+  set(CAPSTONE_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+  set(CAPSTONE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(CAPSTONE_BUILD_CSTOOL OFF CACHE BOOL "" FORCE)
+  add_subdirectory(${PRIMU_ANDROID_DEPS}/capstone ${CMAKE_BINARY_DIR}/capstone EXCLUDE_FROM_ALL)
+  target_include_directories(PrimU PRIVATE
+    ${PRIMU_ANDROID_DEPS}/unicorn/include
+    ${PRIMU_ANDROID_DEPS}/capstone/include)
+  target_link_libraries(PrimU PRIVATE SDL2::SDL2 unicorn capstone-static
+    android log)
 else()
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(UNICORN REQUIRED IMPORTED_TARGET unicorn)
