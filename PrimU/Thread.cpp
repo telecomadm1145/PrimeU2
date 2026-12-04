@@ -380,9 +380,11 @@ void Thread::Sleep(uint32_t time) {
       *reinterpret_cast<uint16_t *>(real + 0x1E) = static_cast<uint16_t>(time);
     }
   }
-  _stateCv.wait_for(lk, std::chrono::milliseconds(time), [this] {
-    return _wakeRequested || _terminated;
-  });
+  auto woken = [this] { return _wakeRequested || _terminated; };
+  if (time == 0xFFFFFFFFu)
+    _stateCv.wait(lk, woken);
+  else
+    _stateCv.wait_for(lk, std::chrono::milliseconds(time), woken);
   _sleeping = false;
   _wakeRequested = false;
   if (desc) {

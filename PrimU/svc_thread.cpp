@@ -262,12 +262,18 @@ uint32_t OSWakeUpThread(SystemServiceArguments *args) {
 
 // OSSleep(short millis)
 // Void return
+// Kernel semantics: 0 and 0xFFFF both sleep until OSWakeUpThread.
 static void OSSleep_impl(uint32_t ms) {
+  ms &= 0xFFFF;
+  if (ms == 0 || ms == 0xFFFF)
+    ms = 0xFFFFFFFFu;
   Thread *t = sThreadHandler->GetCurrentThread();
   if (t) {
     t->Sleep(ms);
-  } else {
+  } else if (ms != 0xFFFFFFFFu) {
     g_SyncFactory->SleepMillis(ms);
+  } else {
+    g_SyncFactory->YieldThread();
   }
 }
 uint32_t OSSleep(SystemServiceArguments *args) {
@@ -404,10 +410,19 @@ uint32_t OSCreateEvent(SystemServiceArguments *args) {
 
 // OSWaitForEvent(event_t *event, short timeout)
 // Returns: wait_result_t
+// Timeouts are 16-bit milliseconds. The kernel (PRIME_OS.ROM) stores them in
+// TCB+0x1E, and its 5 ms RTC tick (TICNT1=0xA4 at 32768 Hz) subtracts 5 per
+// tick; 0xFFFF is never decremented, i.e. wait forever.
+static constexpr uint32_t kGuestInfinite = 0xFFFF;
+static uint32_t GuestTimeoutToHostMs(uint32_t t) {
+  t &= 0xFFFF;
+  return t == kGuestInfinite ? 0xFFFFFFFFu : t;
+}
+
 static uint32_t WaitForEvent_impl(VirtPtr desc, uint32_t timeout) {
   auto it = g_events.find(desc);
   if (it != g_events.end()) {
-    bool ok = it->second->Wait(timeout);
+    bool ok = it->second->Wait(GuestTimeoutToHostMs(timeout));
     if (ok) {
       // Update guest flag if not latched (auto-reset)
       auto *real =
