@@ -9,7 +9,11 @@
 #include "common.h"
 #include "MemoryManager.h"
 #include "PELoader.h"
-#include <windows.h>
+#include "PeFormat.h"
+#ifndef _WIN32
+#include <cerrno>
+#include <iconv.h>
+#endif
 #include <fstream>
 #include <vector>
 #include <string>
@@ -499,15 +503,86 @@ uint32_t ResolvePEExportByOrdinal(uint32_t hModule, uint32_t ordinal) {
     return 0;
 }
 
-int HostMultiByteToWideChar(uint32_t codePage, const char* src, int cbSrc, wchar_t* dst, int cchDst) {
+#ifdef _WIN32
+int HostMultiByteToWideChar(uint32_t codePage, const char* src, int cbSrc, gwchar* dst, int cchDst) {
     if (!src) return 0;
     return ::MultiByteToWideChar(static_cast<UINT>(codePage), 0, src, cbSrc, dst, cchDst);
 }
 
-int HostWideCharToMultiByte(uint32_t codePage, const wchar_t* src, int cchSrc, char* dst, int cbDst) {
+int HostWideCharToMultiByte(uint32_t codePage, const gwchar* src, int cchSrc, char* dst, int cbDst) {
     if (!src) return 0;
     return ::WideCharToMultiByte(static_cast<UINT>(codePage), 0, src, cchSrc, dst, cbDst, nullptr, nullptr);
 }
+#else
+// Win32 code page conversion on top of iconv. Follows the Win32 contract:
+// a negative source length means NUL-terminated (and the NUL is converted
+// and counted), a zero destination size returns the required size, and a
+// destination that is too small returns 0.
+namespace {
+const char* IconvNameForCodePage(uint32_t cp) {
+    switch (cp) {
+    case 65001: return "UTF-8";
+    case 936:   return "GBK";
+    case 950:   return "BIG5";
+    case 932:   return "SHIFT_JIS";
+    case 949:   return "CP949";
+    case 874:   return "CP874";
+    case 1252:  return "CP1252";
+    case 20127: return "ASCII";
+    default:    return "GBK"; // the firmware's default locale
+    }
+}
+
+std::string IconvConvert(const char* to, const char* from, const char* in, size_t inLen) {
+    iconv_t cd = iconv_open(to, from);
+    if (cd == (iconv_t)-1) return {};
+    std::string out(inLen * 4 + 8, '\0');
+    char* inp = const_cast<char*>(in);
+    size_t inLeft = inLen;
+    char* outp = out.data();
+    size_t outLeft = out.size();
+    while (inLeft > 0) {
+        if (iconv(cd, &inp, &inLeft, &outp, &outLeft) == (size_t)-1) {
+            if (errno == EILSEQ || errno == EINVAL) {
+                // Skip one undecodable byte and emit '?' like Windows' default char.
+                ++inp; --inLeft;
+                const bool toUtf16 = std::strcmp(to, "UTF-16LE") == 0;
+                const size_t n = toUtf16 ? 2 : 1;
+                if (outLeft >= n) { *outp++ = '?'; if (toUtf16) *outp++ = 0; outLeft -= n; }
+                continue;
+            }
+            break;
+        }
+    }
+    iconv_close(cd);
+    out.resize(out.size() - outLeft);
+    return out;
+}
+} // namespace
+
+int HostMultiByteToWideChar(uint32_t codePage, const char* src, int cbSrc, gwchar* dst, int cchDst) {
+    if (!src) return 0;
+    size_t len = cbSrc < 0 ? std::strlen(src) + 1 : static_cast<size_t>(cbSrc);
+    std::string u16 = IconvConvert("UTF-16LE", IconvNameForCodePage(codePage), src, len);
+    int needed = static_cast<int>(u16.size() / 2);
+    if (cchDst == 0 || !dst) return needed;
+    if (needed > cchDst) return 0;
+    std::memcpy(dst, u16.data(), u16.size());
+    return needed;
+}
+
+int HostWideCharToMultiByte(uint32_t codePage, const gwchar* src, int cchSrc, char* dst, int cbDst) {
+    if (!src) return 0;
+    size_t len = cchSrc < 0 ? gw_strlen(src) + 1 : static_cast<size_t>(cchSrc);
+    std::string mb = IconvConvert(IconvNameForCodePage(codePage), "UTF-16LE",
+                                  reinterpret_cast<const char*>(src), len * 2);
+    int needed = static_cast<int>(mb.size());
+    if (cbDst == 0 || !dst) return needed;
+    if (needed > cbDst) return 0;
+    std::memcpy(dst, mb.data(), mb.size());
+    return needed;
+}
+#endif
 
 std::string runningApplicationImagePath;
 

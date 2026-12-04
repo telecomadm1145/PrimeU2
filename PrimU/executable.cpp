@@ -3,7 +3,7 @@
 #include "MemoryBlock.h"
 #include "MemoryManager.h"
 #include "executable.h"
-#include <windows.h>    // IMAGE_DOS_HEADER, IMAGE_NT_HEADERS, IMAGE_SECTION_HEADER, IMAGE_FILE_MACHINE_ARM
+#include "PeFormat.h"     // IMAGE_DOS_HEADER, IMAGE_NT_HEADERS, IMAGE_SECTION_HEADER, IMAGE_FILE_MACHINE_ARM
 #include <fstream>
 #include <vector>
 #include <algorithm>

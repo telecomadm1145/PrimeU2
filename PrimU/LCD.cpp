@@ -11,7 +11,9 @@
 #include <map>
 #include <mutex>
 #include <thread>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include "PrimeObj.h"
 #include "imgui.h"
@@ -27,6 +29,7 @@
 // Since we cannot modify the LCD struct, we use a global map to associate
 // an LCD instance with its window thread and handle. A mutex ensures thread
 // safety.
+#ifdef _WIN32
 struct WindowInfo {
   std::thread windowThread;
   HWND windowHandle = nullptr;
@@ -97,6 +100,67 @@ std::map<int, int> vk_to_device_keymap = {
     {'M', 0xB1},   // 应用
     {'B', 0xe047}, // 主屏幕
 };
+#endif // _WIN32
+
+// Host keyboard -> HP Prime key code for the SDL window. Same layout as the
+// Win32 LCD window's map; uses the codes from `mapping` below for + and -.
+static int SdlKeyToDevice(SDL_Keycode k) {
+  switch (k) {
+  case SDLK_ESCAPE: return 0x01;
+  case SDLK_LEFT: return 0x02;
+  case SDLK_UP: return 0x03;
+  case SDLK_RIGHT: return 0x04;
+  case SDLK_DOWN: return 0x05;
+  case SDLK_BACKSPACE: return 0x0C;
+  case SDLK_RETURN: case SDLK_KP_ENTER: return 0x0D;
+  case SDLK_SPACE: return 0x20;
+  case SDLK_LSHIFT: case SDLK_RSHIFT: return 0x8B;
+  case SDLK_0: case SDLK_KP_0: return 0x30;
+  case SDLK_1: case SDLK_KP_1: return 0x59;
+  case SDLK_2: case SDLK_KP_2: return 0x5A;
+  case SDLK_3: case SDLK_KP_3: return 0x33;
+  case SDLK_4: case SDLK_KP_4: return 0x55;
+  case SDLK_5: case SDLK_KP_5: return 0x56;
+  case SDLK_6: case SDLK_KP_6: return 0x57;
+  case SDLK_7: case SDLK_KP_7: return 0x51;
+  case SDLK_8: case SDLK_KP_8: return 0x52;
+  case SDLK_9: case SDLK_KP_9: return 0x53;
+  case SDLK_x: return 0x44;
+  case SDLK_COMMA: return 0x4F;
+  case SDLK_SLASH: case SDLK_KP_DIVIDE: return 0x54;
+  case SDLK_KP_MULTIPLY: case SDLK_ASTERISK: return 0x58;
+  case SDLK_PERIOD: case SDLK_KP_PERIOD: return 0xB8;
+  case SDLK_PLUS: case SDLK_EQUALS: case SDLK_KP_PLUS: return 0xB7;
+  case SDLK_MINUS: case SDLK_KP_MINUS: return 0xB9;
+  case SDLK_q: return 0x41;
+  case SDLK_w: return 0x42;
+  case SDLK_e: return 0x43;
+  case SDLK_r: return 0x45;
+  case SDLK_t: return 0x46;
+  case SDLK_y: return 0x47;
+  case SDLK_u: return 0x48;
+  case SDLK_i: return 0x49;
+  case SDLK_o: return 0x4A;
+  case SDLK_p: return 0x4B;
+  case SDLK_a: return 0x4C;
+  case SDLK_s: return 0x4D;
+  case SDLK_d: return 0x4E;
+  case SDLK_f: return 0x50;
+  case SDLK_g: return 0x83;
+  case SDLK_h: return 0x91;
+  case SDLK_j: return 0x93;
+  case SDLK_k: return 0xB2;
+  case SDLK_l: return 0xB3;
+  case SDLK_z: return 0xB4;
+  case SDLK_c: return 0xB5;
+  case SDLK_v: return 0xB6;
+  case SDLK_n: return 0x95;
+  case SDLK_m: return 0xB1;
+  case SDLK_b: return 0xe047;
+  default: return -1;
+  }
+}
+
 struct KeyMapping {
   const char *name;
   float x;
@@ -195,7 +259,8 @@ void LCDHandler::InitActiveLCD() {
     __debugbreak();
 
   *__GET(uint32_t *, _activeLCDPtr) =
-      reinterpret_cast<uint32_t>(_activeLCD->LCDMagicPtr);
+      static_cast<uint32_t>(
+          reinterpret_cast<uintptr_t>(_activeLCD->LCDMagicPtr));
 }
 
 void LCDHandler::DeleteActiveLCD() {
@@ -380,10 +445,12 @@ LCD::LCD() {
 
   // --- Launch Window Thread ---
   {
+#ifdef _WIN32
     std::lock_guard<std::mutex> lock(g_LcdWindowMapMutex);
     // Create a new entry in the map and launch the thread
     g_LcdWindowMap[this].isExiting = false;
     g_LcdWindowMap[this].windowThread = std::thread(WindowThreadProc, this);
+#endif
     std::thread([&]() {
       SDL_Init(0);
       bool busy = false;
@@ -419,7 +486,9 @@ LCD::LCD() {
         while (running) {
           if (!busy)
             SDL_PushEvent(&se);
-          SDL_Delay(1);
+          // ~60 Hz. This used to be 1 ms, which redrew the whole ImGui frame
+          // up to 1000 times a second.
+          SDL_Delay(16);
         }
       });
       t3.detach();
@@ -439,7 +508,9 @@ LCD::LCD() {
       while (1) {
         SDL_Event event{};
         busy = false;
-        if (!SDL_PollEvent(&event))
+        // Block instead of spinning on SDL_PollEvent (that kept one host core
+        // at 100% for the UI thread alone).
+        if (!SDL_WaitEventTimeout(&event, 100))
           continue;
         busy = true;
         if (event.type == frame_event) {
@@ -1004,12 +1075,24 @@ LCD::LCD() {
           SDL_RenderPresent(renderer);
           PERF_COUNT(lcdFrames);
         } else {
+          if ((event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) &&
+              !event.key.repeat) {
+            int dev = SdlKeyToDevice(event.key.keysym.sym);
+            if (dev >= 0) {
+              UIMultipressEvent uimp{};
+              uimp.key_code0 = dev;
+              uimp.status = event.type == SDL_KEYDOWN ? UI_EVENT_TYPE_KEY
+                                                      : UI_EVENT_TYPE_KEY_UP;
+              EnqueueEvent(uimp);
+            }
+          }
           ImGui_ImplSDL2_ProcessEvent(&event);
         }
       }
     }).detach();
   }
 
+#ifdef _WIN32
   // Wait for the window to be created by the new thread
   HWND hwnd = nullptr;
   while (hwnd == nullptr) {
@@ -1020,10 +1103,12 @@ LCD::LCD() {
       hwnd = it->second.windowHandle;
     }
   }
+#endif
 }
 
 // The destructor now safely closes the window and joins the thread.
 LCD::~LCD() {
+#ifdef _WIN32
   std::thread deadThread;
   HWND hwndToClose = nullptr;
 
@@ -1052,7 +1137,10 @@ LCD::~LCD() {
   if (deadThread.joinable()) {
     deadThread.join();
   }
+#endif
 }
+
+#ifdef _WIN32
 
 // --- Window Thread and Procedure Functions ---
 
@@ -1324,3 +1412,4 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
   return DefWindowProc(hwnd, msg, wParam, lParam);
 }
+#endif // _WIN32

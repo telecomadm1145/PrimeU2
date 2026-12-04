@@ -23,7 +23,7 @@ uint32_t __afopen(SystemServiceArguments *args) {
   return AutoBind<decltype(afopen_impl)>::thunk<afopen_impl>(args);
 }
 
-static uint32_t wfopen_impl(const wchar_t *vmname, const wchar_t *mode) {
+static uint32_t wfopen_impl(const gwchar *vmname, const gwchar *mode) {
   return VFileSystem::instance().openW(vmname, mode);
 }
 uint32_t __wfopen(SystemServiceArguments *args) {
@@ -143,19 +143,21 @@ uint32_t _amkdir(SystemServiceArguments *args) {
 
 uint32_t _wmkdir(SystemServiceArguments *args) {
   VMPath::init();
-  const wchar_t *vmname = __GET(wchar_t *, args->r0);
-  wprintf(L"    +wmkdir VM name: %ls\n", vmname ? vmname : L"(null)");
+  const gwchar *vmname = __GET(gwchar *, args->r0);
+  printf("    +wmkdir VM name: %s\n",
+         vmname ? VMPath::wstr_to_utf8(gw_to_host(vmname)).c_str() : "(null)");
   auto hostPath = VMPath::toHostW(vmname);
-  wprintf(L"    +Mapped host path: %s\n", hostPath.c_str());
+  printf("    +Mapped host path: %s\n", VMPath::wstr_to_utf8(hostPath).c_str());
   return VMPath::mkdir(VMPath::wstr_to_utf8(hostPath)) ? 1 : 0;
 }
 
 uint32_t _wrmdir(SystemServiceArguments *args) {
   VMPath::init();
-  const wchar_t *vmname = __GET(wchar_t *, args->r0);
-  wprintf(L"    +wrmdir VM name: %ls\n", vmname ? vmname : L"(null)");
+  const gwchar *vmname = __GET(gwchar *, args->r0);
+  printf("    +wrmdir VM name: %s\n",
+         vmname ? VMPath::wstr_to_utf8(gw_to_host(vmname)).c_str() : "(null)");
   auto hostPath = VMPath::toHostW(vmname);
-  wprintf(L"    +Mapped host path: %s\n", hostPath.c_str());
+  printf("    +Mapped host path: %s\n", VMPath::wstr_to_utf8(hostPath).c_str());
   return VMPath::rmdir(VMPath::wstr_to_utf8(hostPath)) ? 1 : 0;
 }
 
@@ -168,11 +170,12 @@ uint32_t _achdir(SystemServiceArguments *args) {
 }
 
 uint32_t _wchdir(SystemServiceArguments *args) {
-  const wchar_t *vmname = __GET(wchar_t *, args->r0);
-  wprintf(L"    +wchdir VM name: %ls\n", vmname ? vmname : L"(null)");
-  if (!vmname || wcslen(vmname) == 0)
+  const gwchar *vmname = __GET(gwchar *, args->r0);
+  printf("    +wchdir VM name: %s\n",
+         vmname ? VMPath::wstr_to_utf8(gw_to_host(vmname)).c_str() : "(null)");
+  if (!vmname || gw_strlen(vmname) == 0)
     return 0;
-  return VMPath::chdir(VMPath::wstr_to_utf8(std::wstring(vmname))) ? 1 : 0;
+  return VMPath::chdir(VMPath::wstr_to_utf8(gw_to_host(vmname))) ? 1 : 0;
 }
 
 // ================================================================
@@ -201,11 +204,12 @@ uint32_t _aremove(SystemServiceArguments *args) {
 }
 
 uint32_t _wremove(SystemServiceArguments *args) {
-  const wchar_t *wVmPath = __GET(wchar_t *, args->r0);
+  const gwchar *wVmPath = __GET(gwchar *, args->r0);
   if (!wVmPath)
     return (uint32_t)-1;
   std::wstring hostPath = VMPath::toHostW(wVmPath);
-  wprintf(L"    +_wremove Mapped host path: '%s'\n", hostPath.c_str());
+  printf("    +_wremove Mapped host path: '%s'\n",
+         VMPath::wstr_to_utf8(hostPath).c_str());
   try {
     std::error_code ec;
     fs::remove(hostPath, ec);
@@ -287,7 +291,7 @@ uint32_t _arename(SystemServiceArguments *args) {
   return AutoBind<decltype(arename_impl)>::thunk<arename_impl>(args);
 }
 
-static uint32_t wrename_impl(const wchar_t *oldname, const wchar_t *newname) {
+static uint32_t wrename_impl(const gwchar *oldname, const gwchar *newname) {
   VMPath::init();
   if (!oldname || !*oldname || !newname || !*newname)
     return (uint32_t)-1;
@@ -312,7 +316,7 @@ uint32_t _afgetattr(SystemServiceArguments *args) {
   return AutoBind<decltype(afgetattr_impl)>::thunk<afgetattr_impl>(args);
 }
 
-static uint32_t wfgetattr_impl(const wchar_t *path) {
+static uint32_t wfgetattr_impl(const gwchar *path) {
   VMPath::init();
   if (!path || !*path)
     return (uint32_t)-1;
@@ -335,7 +339,7 @@ uint32_t _afsetattr(SystemServiceArguments *args) {
   return AutoBind<decltype(afsetattr_impl)>::thunk<afsetattr_impl>(args);
 }
 
-static uint32_t wfsetattr_impl(const wchar_t *path, int attrib) {
+static uint32_t wfsetattr_impl(const gwchar *path, int attrib) {
   VMPath::init();
   if (!path || !*path)
     return (uint32_t)-1;
@@ -386,6 +390,8 @@ uint32_t _GetPrivateProfileString(SystemServiceArguments *args) {
       fread(content.data(), 1, (size_t)flen, f);
     }
     fclose(f);
+    if (content.empty()) // empty file: back() would be undefined
+      content.push_back('\0');
     content.back() = '\0';
     std::string ini(content.data());
 
@@ -776,12 +782,12 @@ uint32_t _afindfirst(SystemServiceArguments *args) {
 
 #undef _wfindfirst
 uint32_t _wfindfirst(SystemServiceArguments *args) {
-  const wchar_t *w_fnmatch = __GET(wchar_t *, args->r0);
+  const gwchar *w_fnmatch = __GET(gwchar *, args->r0);
   VirtPtr ctx_vptr = args->r1;
   int attrib_mask = args->r2;
   if (!w_fnmatch || !ctx_vptr)
     return (uint32_t)-1;
-  return find_first_internal(VMPath::wstr_to_utf8(w_fnmatch), ctx_vptr,
+  return find_first_internal(VMPath::wstr_to_utf8(gw_to_host(w_fnmatch)), ctx_vptr,
                              attrib_mask);
 }
 
@@ -932,8 +938,8 @@ uint32_t _afnmerge(SystemServiceArguments *args) {
   return 0;
 }
 
-static uint32_t wfnsplit_impl(const wchar_t *path, wchar_t *drive,
-                              wchar_t *dir, wchar_t *name, wchar_t *ext) {
+static uint32_t wfnsplit_impl(const gwchar *path, gwchar *drive,
+                              gwchar *dir, gwchar *name, gwchar *ext) {
   if (drive)
     drive[0] = L'\0';
   if (dir)
@@ -948,7 +954,7 @@ static uint32_t wfnsplit_impl(const wchar_t *path, wchar_t *drive,
   if (!path[0])
     return 0u;
 
-  std::wstring s(path);
+  gwstring s(path);
   if (s.size() >= 0x104)
     return 0xFFFFu;
 
@@ -961,24 +967,24 @@ static uint32_t wfnsplit_impl(const wchar_t *path, wchar_t *drive,
   size_t first_q = s.find(L'?');
   size_t last_q = s.find_last_of(L'?');
 
-  if (last_slash != std::wstring::npos) {
-    if ((first_star != std::wstring::npos && first_star < last_slash) ||
-        (first_q != std::wstring::npos && first_q < last_slash)) {
+  if (last_slash != gwstring::npos) {
+    if ((first_star != gwstring::npos && first_star < last_slash) ||
+        (first_q != gwstring::npos && first_q < last_slash)) {
       return 0xFFFFu;
     }
   }
 
   size_t effective_dot =
-      (last_dot == std::wstring::npos ||
-       (last_slash != std::wstring::npos && last_dot < last_slash))
+      (last_dot == gwstring::npos ||
+       (last_slash != gwstring::npos && last_dot < last_slash))
           ? s.size()
           : last_dot;
 
   uint32_t flags = 0;
-  if (first_star != std::wstring::npos || first_q != std::wstring::npos)
+  if (first_star != gwstring::npos || first_q != gwstring::npos)
     flags |= 0x10u; // WILDCARDS
-  if ((last_star != std::wstring::npos && last_star > effective_dot) ||
-      (last_q != std::wstring::npos && last_q > effective_dot))
+  if ((last_star != gwstring::npos && last_star > effective_dot) ||
+      (last_q != gwstring::npos && last_q > effective_dot))
     flags |= 0x20u; // WILD_EXT
 
   size_t pos = 0;
@@ -993,8 +999,8 @@ static uint32_t wfnsplit_impl(const wchar_t *path, wchar_t *drive,
     pos = 2;
   }
 
-  std::wstring dir_str, filename;
-  if (last_slash == std::wstring::npos || last_slash < pos) {
+  gwstring dir_str, filename;
+  if (last_slash == gwstring::npos || last_slash < pos) {
     filename = s.substr(pos);
   } else {
     dir_str = s.substr(pos, last_slash - pos + 1);
@@ -1003,25 +1009,25 @@ static uint32_t wfnsplit_impl(const wchar_t *path, wchar_t *drive,
 
   if (!dir_str.empty()) {
     if (dir)
-      std::wcscpy(dir, dir_str.c_str());
+      gw_strcpy(dir, dir_str.c_str());
     flags |= 0x02u; // DIRECTORY
   }
 
-  std::wstring name_str, ext_str;
+  gwstring name_str, ext_str;
   if (!filename.empty()) {
     size_t fn_dot = filename.find_last_of(L'.');
-    if (fn_dot == std::wstring::npos) {
+    if (fn_dot == gwstring::npos) {
       name_str = filename;
     } else {
       name_str = filename.substr(0, fn_dot);
       ext_str = filename.substr(fn_dot);
     }
     if (!name_str.empty() && name)
-      std::wcscpy(name, name_str.c_str());
+      gw_strcpy(name, name_str.c_str());
     flags |= 0x04u; // FILENAME
     if (!ext_str.empty()) {
       if (ext)
-        std::wcscpy(ext, ext_str.c_str());
+        gw_strcpy(ext, ext_str.c_str());
       flags |= 0x08u; // EXTENSION
     }
   }
@@ -1032,15 +1038,15 @@ uint32_t _wfnsplit(SystemServiceArguments *args) {
   return AutoBind<decltype(wfnsplit_impl)>::thunk<wfnsplit_impl>(args);
 }
 
-static uint32_t wfnmerge_impl(wchar_t *outPath, const wchar_t *drive,
-                              const wchar_t *dir, const wchar_t *name,
-                              const wchar_t *ext) {
+static uint32_t wfnmerge_impl(gwchar *outPath, const gwchar *drive,
+                              const gwchar *dir, const gwchar *name,
+                              const gwchar *ext) {
   if (!outPath)
     return (uint32_t)-1;
 
-  std::wstring out;
+  gwstring out;
   if (drive && drive[0]) {
-    std::wstring drv(drive);
+    gwstring drv(drive);
     if (drv.size() == 1 && static_cast<unsigned int>(drv[0]) < 0x80 &&
         std::isalpha(static_cast<unsigned char>(drv[0]))) {
       drv.push_back(L':');
@@ -1050,7 +1056,7 @@ static uint32_t wfnmerge_impl(wchar_t *outPath, const wchar_t *drive,
       out.push_back(L'\\');
   }
   if (dir && dir[0]) {
-    std::wstring d(dir);
+    gwstring d(dir);
     std::replace(d.begin(), d.end(), L'/', L'\\');
     if (!out.empty() && d[0] == L'\\')
       d.erase(d.begin());
@@ -1061,7 +1067,7 @@ static uint32_t wfnmerge_impl(wchar_t *outPath, const wchar_t *drive,
   if (name && name[0])
     out += name;
   if (ext && ext[0]) {
-    std::wstring e(ext);
+    gwstring e(ext);
     if (e[0] != L'.')
       out.push_back(L'.');
     out += e;
@@ -1069,7 +1075,7 @@ static uint32_t wfnmerge_impl(wchar_t *outPath, const wchar_t *drive,
   std::replace(out.begin(), out.end(), L'/', L'\\');
   if (out.size() >= 0x104)
     return (uint32_t)-1;
-  std::wcscpy(outPath, out.c_str());
+  gw_strcpy(outPath, out.c_str());
   return 0;
 }
 uint32_t _wfnmerge(SystemServiceArguments *args) {
@@ -1171,7 +1177,7 @@ uint32_t __open(SystemServiceArguments *args) {
   return AutoBind<decltype(posix_open_impl)>::thunk<posix_open_impl>(args);
 }
 
-static uint32_t posix_wopen_impl(const wchar_t *path, int oflag, int pmode) {
+static uint32_t posix_wopen_impl(const gwchar *path, int oflag, int pmode) {
   return static_cast<uint32_t>(
       VFileSystem::instance().posixOpenW(path, oflag, pmode));
 }
@@ -1188,7 +1194,7 @@ uint32_t __creat(SystemServiceArguments *args) {
   return AutoBind<decltype(posix_creat_impl)>::thunk<posix_creat_impl>(args);
 }
 
-static uint32_t posix_wcreat_impl(const wchar_t *path, int pmode) {
+static uint32_t posix_wcreat_impl(const gwchar *path, int pmode) {
   constexpr int kCreatFlags = 0x0001 | 0x0100 | 0x0200 | 0x8000;
   return static_cast<uint32_t>(
       VFileSystem::instance().posixOpenW(path, kCreatFlags, pmode));

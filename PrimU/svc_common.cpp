@@ -53,13 +53,20 @@ std::string VMPath::normalize_slashes(std::string s) {
   return out;
 }
 
+// Host wide strings are UTF-16 on Windows and UTF-32 elsewhere.
+#ifdef _WIN32
+using HostWideCodecvt = std::codecvt_utf8_utf16<wchar_t>;
+#else
+using HostWideCodecvt = std::codecvt_utf8<wchar_t>;
+#endif
+
 std::string VMPath::wstr_to_utf8(const std::wstring &w) {
-  std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>, wchar_t> conv;
+  std::wstring_convert<HostWideCodecvt, wchar_t> conv;
   return conv.to_bytes(w);
 }
 
 std::wstring VMPath::utf8_to_wstr(const std::string &s) {
-  std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>, wchar_t> conv;
+  std::wstring_convert<HostWideCodecvt, wchar_t> conv;
   return conv.from_bytes(s);
 }
 
@@ -110,10 +117,10 @@ std::string VMPath::toHost(const char *vmPath) {
   }
 }
 
-std::wstring VMPath::toHostW(const wchar_t *vmPath) {
+std::wstring VMPath::toHostW(const gwchar *vmPath) {
   if (!vmPath)
     return utf8_to_wstr(toHost(nullptr));
-  return utf8_to_wstr(toHost(wstr_to_utf8(std::wstring(vmPath)).c_str()));
+  return utf8_to_wstr(toHost(wstr_to_utf8(gw_to_host(vmPath)).c_str()));
 }
 
 std::string VMPath::toVM(const char *hostPath) {
@@ -314,7 +321,7 @@ uint32_t VFileSystem::open(const char *vmPath, const char *mode) {
 
   FILE *f = _wfopen(hostPath.c_str(), wMode.c_str());
   if (!f) {
-    wprintf(L"    _OpenFile: fopen failed for %s\n", hostPath.c_str());
+    printf("    _OpenFile: fopen failed for %s\n", VMPath::wstr_to_utf8(hostPath).c_str());
     return 0;
   }
 
@@ -324,18 +331,20 @@ uint32_t VFileSystem::open(const char *vmPath, const char *mode) {
   return handle;
 }
 
-uint32_t VFileSystem::openW(const wchar_t *vmPath, const wchar_t *mode) {
+uint32_t VFileSystem::openW(const gwchar *vmPath, const gwchar *mode) {
   VMPath::init();
 
   if (!vmPath)
     return 0;
 
   std::wstring hostPath = VMPath::toHostW(vmPath);
-  std::wstring wMode = mode ? std::wstring(mode) : std::wstring(L"rb");
+  std::wstring wMode = mode ? gw_to_host(mode) : std::wstring(L"rb");
 
-  wprintf(L"    +__wfopen VM name: %ls\n    +flags: %ls\n    +Mapped host "
-          L"path: %s\n",
-          vmPath, mode ? mode : L"(null)", hostPath.c_str());
+  printf("    +__wfopen VM name: %s\n    +flags: %s\n    +Mapped host "
+         "path: %s\n",
+         VMPath::wstr_to_utf8(gw_to_host(vmPath)).c_str(),
+         mode ? VMPath::wstr_to_utf8(wMode).c_str() : "(null)",
+         VMPath::wstr_to_utf8(hostPath).c_str());
 
   if (wMode.find('w') != std::wstring::npos ||
       wMode.find('a') != std::wstring::npos) {
@@ -656,7 +665,7 @@ int VFileSystem::posixOpen(const char *vmPath, int oflag, int pmode) {
   return posixOpenHostW(hostPath, oflag, pmode);
 }
 
-int VFileSystem::posixOpenW(const wchar_t *vmPath, int oflag, int pmode) {
+int VFileSystem::posixOpenW(const gwchar *vmPath, int oflag, int pmode) {
   VMPath::init();
   if (!vmPath || !*vmPath) {
     std::lock_guard lk(m_mtx);

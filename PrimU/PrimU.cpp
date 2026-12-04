@@ -1,14 +1,22 @@
 ﻿// PrimU.cpp : Defines the entry point for the console application.
 //
 
+#ifdef _WIN32
 #include "Win32SyncPrimitives.h"
+#else
+#include "StdSyncPrimitives.h"
+#endif
 #include "executable.h"
 #include "executor.h"
 #include "stdafx.h"
 #include "svclogwin.h"
 
 
+#ifdef _WIN32
 ISyncFactory *g_SyncFactory = new Win32SyncFactory();
+#else
+ISyncFactory *g_SyncFactory = new StdSyncFactory();
+#endif
 
 int main(int argc, char **argv) {
   // if (argc != 2)
@@ -17,7 +25,7 @@ int main(int argc, char **argv) {
   //     return 1;
   // }
     SVCNameRegistry::Instance().LoadFromFile("syscalls_sdk.json");
-  Executable exec((char *)"prime_data\\A\\programs\\misc\\armfir.elf");
+  Executable exec((char *)"prime_data/A/programs/misc/armfir.elf");
 
   if (exec.get_state() == EXEC_LOAD_FAILED) {
     printf("Failed to load executable");

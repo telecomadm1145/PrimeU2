@@ -425,7 +425,7 @@ static uint32_t CreateFile_impl(const char *lpFileName, uint32_t dwDesiredAccess
     }
   } else {
     VMPath::init();
-    hostPath = VMPath::toHostW(VMPath::utf8_to_wstr(norm).c_str());
+    hostPath = VMPath::utf8_to_wstr(VMPath::toHost(norm.c_str()));
   }
 
   bool wantRead = (dwDesiredAccess == 0) ||
@@ -511,7 +511,7 @@ static uint32_t DeleteFile_impl(const char *lpFileName) {
   }
 
   VMPath::init();
-  std::wstring hostPath = VMPath::toHostW(VMPath::utf8_to_wstr(norm).c_str());
+  std::wstring hostPath = VMPath::utf8_to_wstr(VMPath::toHost(norm.c_str()));
   std::error_code ec;
   bool ok = fs::remove(fs::path(hostPath), ec);
   return (ok && !ec) ? 1u : 0u;

@@ -430,7 +430,7 @@ static void flt(double num, int size, int precision, char fmt, int flags)
 
 #endif
 
-void ee_vsprintf(const char *fmt, va_list args)
+void ee_vsprintf(const char *fmt, GuestVaList args)
 {
     int len;
     unsigned long num;
@@ -471,7 +471,7 @@ void ee_vsprintf(const char *fmt, va_list args)
         else if (*fmt == '*')
         {
             fmt++;
-            field_width = va_arg(args, int);
+            field_width = (int)args.Next32();
             if (field_width < 0)
             {
                 field_width = -field_width;
@@ -489,7 +489,7 @@ void ee_vsprintf(const char *fmt, va_list args)
             else if (*fmt == '*')
             {
                 ++fmt;
-                precision = va_arg(args, int);
+                precision = (int)args.Next32();
             }
             if (precision < 0) precision = 0;
         }
@@ -509,12 +509,12 @@ void ee_vsprintf(const char *fmt, va_list args)
         {
         case 'c':
             if (!(flags & LEFT)) while (--field_width > 0) putchar(' ');
-            putchar((unsigned char)va_arg(args, int));
+            putchar((unsigned char)(int)args.Next32());
             while (--field_width > 0) putchar(' ');
             continue;
 
         case 's':
-            s = __GET(char*, va_arg(args, VirtPtr));
+            s = __GET(char*, args.Next32());
             if (!s) s = "<NULL>";
             len = strnlen(s, precision);
             if (!(flags & LEFT)) while (len < field_width--) putchar(' ');
@@ -528,7 +528,7 @@ void ee_vsprintf(const char *fmt, va_list args)
                 field_width = 2 * sizeof(void *);
                 flags |= ZEROPAD;
             }
-            ee_number((unsigned long)va_arg(args, void *), 16, field_width, precision, flags);
+            ee_number((unsigned long)args.Next32(), 16, field_width, precision, flags);
             continue;
 
         case 'A':
@@ -536,9 +536,9 @@ void ee_vsprintf(const char *fmt, va_list args)
 
         case 'a':
             if (qualifier == 'l')
-                eaddr(va_arg(args, unsigned char *), field_width, precision, flags);
+                eaddr(__GET(unsigned char *, args.Next32()), field_width, precision, flags);
             else
-                iaddr(va_arg(args, unsigned char *), field_width, precision, flags);
+                iaddr(__GET(unsigned char *, args.Next32()), field_width, precision, flags);
             continue;
 
             // Integer number formats - set up the flags and "break"
@@ -563,7 +563,7 @@ void ee_vsprintf(const char *fmt, va_list args)
 #ifdef HAS_FLOAT
 
         case 'f':
-            flt(va_arg(args, double), field_width, precision, *fmt, flags | SIGN);
+            flt(args.NextDouble(), field_width, precision, *fmt, flags | SIGN);
             continue;
 
 #endif
@@ -578,11 +578,11 @@ void ee_vsprintf(const char *fmt, va_list args)
         }
 
         if (qualifier == 'l')
-            num = va_arg(args, unsigned long);
+            num = args.Next32(); // guest long is 32-bit
         else if (flags & SIGN)
-            num = va_arg(args, int);
+            num = (unsigned long)(long)(int32_t)args.Next32();
         else
-            num = va_arg(args, unsigned int);
+            num = args.Next32();
 
         ee_number(num, base, field_width, precision, flags);
     }

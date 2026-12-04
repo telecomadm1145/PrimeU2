@@ -1070,9 +1070,9 @@ static VirtPtr GetCurrentProgramStructLocked() {
         return 0;
       }
     }
-    std::wstring wpath = VMPath::utf8_to_wstr(curVmPath);
+    gwstring wpath = host_to_gw(VMPath::utf8_to_wstr(curVmPath));
     VirtPtr pathWVp = 0;
-    size_t wbytes = (wpath.size() + 1) * sizeof(wchar_t);
+    size_t wbytes = (wpath.size() + 1) * sizeof(gwchar);
     if (sMemoryManager->DyanmicAlloc(&pathWVp, wbytes) == ERROR_OK && pathWVp) {
       std::memcpy(__GET(void *, pathWVp), wpath.c_str(), wbytes);
     }
@@ -1146,11 +1146,11 @@ uint32_t _LoadLibraryA(SystemServiceArguments *args) {
 }
 
 uint32_t _LoadLibraryW(SystemServiceArguments *args) {
-  const wchar_t *libnameW =
-      args->r0 ? __GET(const wchar_t *, args->r0) : nullptr;
+  const gwchar *libnameW =
+      args->r0 ? __GET(const gwchar *, args->r0) : nullptr;
   if (!libnameW || !*libnameW)
     return 0;
-  std::string libname = VMPath::wstr_to_utf8(std::wstring(libnameW));
+  std::string libname = VMPath::wstr_to_utf8(gw_to_host(libnameW));
   auto path = ResolveLibraryHostPath(libname);
   PEImage pei;
   if (LoadPEImage(path, pei, VMPath::toHost("A:\\WINDOW\\SYSTEM")) ==
@@ -1186,10 +1186,10 @@ uint32_t _GetModuleHandleA(SystemServiceArguments *args) {
 }
 
 uint32_t _GetModuleHandleW(SystemServiceArguments *args) {
-  const wchar_t *modNameW =
-      args->r0 ? __GET(const wchar_t *, args->r0) : nullptr;
+  const gwchar *modNameW =
+      args->r0 ? __GET(const gwchar *, args->r0) : nullptr;
   std::string modName =
-      modNameW ? VMPath::wstr_to_utf8(std::wstring(modNameW)) : std::string();
+      modNameW ? VMPath::wstr_to_utf8(gw_to_host(modNameW)) : std::string();
   auto img = GetPEImageByName(modName);
   return img ? img->actualImageBase : 0;
 }
@@ -1210,10 +1210,10 @@ uint32_t prgrmIsRunning(SystemServiceArguments *args) {
 }
 
 uint32_t ProgramIsRunningW(SystemServiceArguments *args) {
-  const wchar_t *nameW = args->r0 ? __GET(const wchar_t *, args->r0) : nullptr;
+  const gwchar *nameW = args->r0 ? __GET(const gwchar *, args->r0) : nullptr;
   if (!nameW || !*nameW)
     return 0;
-  std::string name = VMPath::wstr_to_utf8(std::wstring(nameW));
+  std::string name = VMPath::wstr_to_utf8(gw_to_host(nameW));
   std::lock_guard lg(g_program_mtx);
   for (const auto &rec : g_loaded_programs) {
     if (rec.running_count > 0 && PathsMatchProgram(name, rec.vm_path))
@@ -1239,15 +1239,15 @@ uint32_t GetCurrentExecutable(SystemServiceArguments *) {
 
 uint32_t GetCurrentPathW(SystemServiceArguments *) {
   static std::mutex s_path_w_mtx;
-  static std::wstring s_cached_wpath;
+  static gwstring s_cached_wpath;
   static VirtPtr s_cached_vp = 0;
 
-  std::wstring wapp =
-      VMPath::utf8_to_wstr(VMPath::toVM(runningApplicationImagePath.c_str()));
+  gwstring wapp = host_to_gw(
+      VMPath::utf8_to_wstr(VMPath::toVM(runningApplicationImagePath.c_str())));
   std::lock_guard lg(s_path_w_mtx);
   if (s_cached_vp == 0 || s_cached_wpath != wapp) {
     VirtPtr vp = 0;
-    size_t bytes = (wapp.size() + 1) * sizeof(wchar_t);
+    size_t bytes = (wapp.size() + 1) * sizeof(gwchar);
     if (sMemoryManager->DyanmicAlloc(&vp, bytes) != ERROR_OK || !vp)
       return 0;
     std::memcpy(__GET(void *, vp), wapp.c_str(), bytes);
@@ -1282,7 +1282,7 @@ uint32_t _GetModuleFileNameA(SystemServiceArguments *args) {
 }
 
 uint32_t _GetModuleFileNameW(SystemServiceArguments *args) {
-  wchar_t *ptr = args->r1 ? __GET(wchar_t *, args->r1) : nullptr;
+  gwchar *ptr = args->r1 ? __GET(gwchar *, args->r1) : nullptr;
   uint32_t sz = args->r2;
   if (!ptr || sz == 0)
     return 0;
@@ -1295,13 +1295,14 @@ uint32_t _GetModuleFileNameW(SystemServiceArguments *args) {
     ptr[0] = L'\0';
     return 0;
   }
-  std::wstring wvmpath = VMPath::utf8_to_wstr(VMPath::toVM(hostPath.c_str()));
+  gwstring wvmpath =
+      host_to_gw(VMPath::utf8_to_wstr(VMPath::toVM(hostPath.c_str())));
   if (wvmpath.size() >= sz) {
-    std::memcpy(ptr, wvmpath.c_str(), (sz - 1) * sizeof(wchar_t));
+    std::memcpy(ptr, wvmpath.c_str(), (sz - 1) * sizeof(gwchar));
     ptr[sz - 1] = L'\0';
     return sz;
   }
-  std::memcpy(ptr, wvmpath.c_str(), (wvmpath.size() + 1) * sizeof(wchar_t));
+  std::memcpy(ptr, wvmpath.c_str(), (wvmpath.size() + 1) * sizeof(gwchar));
   return static_cast<uint32_t>(wvmpath.size());
 }
 
@@ -1337,8 +1338,8 @@ uint32_t GetApplicationHeadInfoA(SystemServiceArguments *args) {
 }
 
 uint32_t GetApplicationHeadInfoW(SystemServiceArguments *args) {
-  const wchar_t *vmPathW =
-      args->r0 ? __GET(const wchar_t *, args->r0) : nullptr;
+  const gwchar *vmPathW =
+      args->r0 ? __GET(const gwchar *, args->r0) : nullptr;
   void *outInfo = args->r1 ? __GET(void *, args->r1) : nullptr;
   if (!vmPathW || !outInfo)
     return static_cast<uint32_t>(-1);
@@ -1354,7 +1355,7 @@ uint32_t GetApplicationHeadInfoW(SystemServiceArguments *args) {
 }
 
 static uint32_t ExtractAppDisplayNameW(const std::string &vmPath,
-                                       wchar_t *outNameW, uint32_t maxChars) {
+                                       gwchar *outNameW, uint32_t maxChars) {
   if (!outNameW)
     return 0;
   if (maxChars == 0)
@@ -1373,17 +1374,17 @@ static uint32_t ExtractAppDisplayNameW(const std::string &vmPath,
   std::string stem = (dot == std::string::npos || dot == 0)
                          ? base
                          : base.substr(0, dot);
-  std::wstring wstem = VMPath::utf8_to_wstr(stem);
+  gwstring wstem = host_to_gw(VMPath::utf8_to_wstr(stem));
   size_t n = std::min<size_t>(wstem.size(), maxChars - 1);
   if (n > 0)
-    std::memcpy(outNameW, wstem.data(), n * sizeof(wchar_t));
+    std::memcpy(outNameW, wstem.data(), n * sizeof(gwchar));
   outNameW[n] = L'\0';
   return static_cast<uint32_t>(n);
 }
 
 uint32_t GetApplicationNameA(SystemServiceArguments *args) {
   const char *vmPath = args->r0 ? __GET(const char *, args->r0) : nullptr;
-  wchar_t *outNameW = args->r1 ? __GET(wchar_t *, args->r1) : nullptr;
+  gwchar *outNameW = args->r1 ? __GET(gwchar *, args->r1) : nullptr;
   uint32_t maxLenAndFlags = args->r2;
   if (!outNameW)
     return 0;
@@ -1401,9 +1402,9 @@ uint32_t GetApplicationNameA(SystemServiceArguments *args) {
 }
 
 uint32_t GetApplicationNameW(SystemServiceArguments *args) {
-  const wchar_t *vmPathW =
-      args->r0 ? __GET(const wchar_t *, args->r0) : nullptr;
-  wchar_t *outNameW = args->r1 ? __GET(wchar_t *, args->r1) : nullptr;
+  const gwchar *vmPathW =
+      args->r0 ? __GET(const gwchar *, args->r0) : nullptr;
+  gwchar *outNameW = args->r1 ? __GET(gwchar *, args->r1) : nullptr;
   uint32_t maxLenAndFlags = args->r2;
   if (!outNameW)
     return 0;
@@ -1417,7 +1418,7 @@ uint32_t GetApplicationNameW(SystemServiceArguments *args) {
     outNameW[0] = L'\0';
     return 0;
   }
-  std::string vmPath = VMPath::wstr_to_utf8(std::wstring(vmPathW));
+  std::string vmPath = VMPath::wstr_to_utf8(gw_to_host(vmPathW));
   return ExtractAppDisplayNameW(vmPath, outNameW, maxChars);
 }
 
@@ -1507,7 +1508,7 @@ uint32_t GetApplicationInfo(SystemServiceArguments *args) {
   std::memcpy(outInfo, appPath, pathLen);
   outInfo[pathLen] = '\0';
 
-  wchar_t appNameW[25]{};
+  gwchar appNameW[25]{};
   ExtractAppDisplayNameW(appPath, appNameW, 25);
   std::memcpy(outInfo + 0x50, appNameW, sizeof(appNameW));
   std::memcpy(outInfo + 0x82, appNameW, sizeof(appNameW));
@@ -1546,9 +1547,9 @@ static VirtPtr LoadProgramInternal(const std::string &vmPath, uint16_t flags) {
     entryVa = ExtractPeEntryVa(imageBase);
   }
 
-  std::wstring wpath = VMPath::utf8_to_wstr(vmPath);
+  gwstring wpath = host_to_gw(VMPath::utf8_to_wstr(vmPath));
   VirtPtr pathWVp = 0;
-  size_t wbytes = (wpath.size() + 1) * sizeof(wchar_t);
+  size_t wbytes = (wpath.size() + 1) * sizeof(gwchar);
   if (sMemoryManager->DyanmicAlloc(&pathWVp, wbytes) == ERROR_OK && pathWVp) {
     std::memcpy(__GET(void *, pathWVp), wpath.c_str(), wbytes);
   }
@@ -1582,12 +1583,12 @@ uint32_t LoadProgramA(SystemServiceArguments *args) {
 }
 
 uint32_t LoadProgramW(SystemServiceArguments *args) {
-  const wchar_t *vmPathW =
-      args->r0 ? __GET(const wchar_t *, args->r0) : nullptr;
+  const gwchar *vmPathW =
+      args->r0 ? __GET(const gwchar *, args->r0) : nullptr;
   uint16_t flags = static_cast<uint16_t>(args->r1 & 0xFFFFu);
   if (!vmPathW || !*vmPathW)
     return 0;
-  return LoadProgramInternal(VMPath::wstr_to_utf8(std::wstring(vmPathW)),
+  return LoadProgramInternal(VMPath::wstr_to_utf8(gw_to_host(vmPathW)),
                              flags);
 }
 
@@ -1682,11 +1683,11 @@ uint32_t RunApplicationA(SystemServiceArguments *args) {
 }
 
 uint32_t RunApplicationW(SystemServiceArguments *args) {
-  const wchar_t *vmPathW =
-      args->r0 ? __GET(const wchar_t *, args->r0) : nullptr;
+  const gwchar *vmPathW =
+      args->r0 ? __GET(const gwchar *, args->r0) : nullptr;
   if (!vmPathW || !*vmPathW)
     return static_cast<uint32_t>(-1);
-  std::string vmPath = VMPath::wstr_to_utf8(std::wstring(vmPathW));
+  std::string vmPath = VMPath::wstr_to_utf8(gw_to_host(vmPathW));
   VirtPtr progVp = LoadProgramInternal(vmPath, 0);
   if (!progVp)
     return static_cast<uint32_t>(-1);
@@ -1742,19 +1743,20 @@ uint32_t _OpenFile(SystemServiceArguments *args) {
 }
 
 uint32_t _OpenFileW(SystemServiceArguments *args) {
-  const wchar_t *vmPathW =
-      args->r0 ? __GET(const wchar_t *, args->r0) : nullptr;
+  const gwchar *vmPathW =
+      args->r0 ? __GET(const gwchar *, args->r0) : nullptr;
   if (!vmPathW)
     return 0;
 
-  std::wstring wMode = L"rb";
+  gwstring wMode = host_to_gw(L"rb");
   if (args->r1) {
     const uint8_t *rawMode = __GET(const uint8_t *, args->r1);
     if (rawMode[0] != 0 && rawMode[1] != 0) {
       // Fallback if caller passed narrow ASCII mode string (e.g. "rb")
-      wMode = VMPath::utf8_to_wstr(reinterpret_cast<const char *>(rawMode));
+      wMode = host_to_gw(
+          VMPath::utf8_to_wstr(reinterpret_cast<const char *>(rawMode)));
     } else {
-      wMode = std::wstring(reinterpret_cast<const wchar_t *>(rawMode));
+      wMode = gwstring(reinterpret_cast<const gwchar *>(rawMode));
     }
   }
 
@@ -2150,7 +2152,7 @@ uint32_t _MultiByteToWideChar(SystemServiceArguments *args) {
   int cbSrc = static_cast<int>(args->r3);
   VirtPtr dstVp = *__GET(VirtPtr *, args->sp + 8);
   int cchDst = *__GET(int *, args->sp + 12);
-  wchar_t *dst = dstVp ? __GET(wchar_t *, dstVp) : nullptr;
+  gwchar *dst = dstVp ? __GET(gwchar *, dstVp) : nullptr;
 
   if (!src || cbSrc == 0)
     return 0;
@@ -2199,7 +2201,7 @@ uint32_t _MultiByteToWideChar(SystemServiceArguments *args) {
 uint32_t _WideCharToMultiByte(SystemServiceArguments *args) {
   uint32_t codePage = args->r0;
   uint32_t dwFlags = args->r1;
-  const wchar_t *src = args->r2 ? __GET(const wchar_t *, args->r2) : nullptr;
+  const gwchar *src = args->r2 ? __GET(const gwchar *, args->r2) : nullptr;
   int cchSrc = static_cast<int>(args->r3);
   VirtPtr dstVp = *__GET(VirtPtr *, args->sp + 8);
   int cbDst = *__GET(int *, args->sp + 12);
@@ -2273,7 +2275,7 @@ uint32_t ConvCharToUnicode(SystemServiceArguments *args) {
     bytes[1] = static_cast<char>(ch & 0xFFu);
     len = 2;
   }
-  wchar_t out = 0;
+  gwchar out = 0;
   if (HostMultiByteToWideChar(cp, bytes, len, &out, 1) >= 1)
     return static_cast<uint32_t>(static_cast<uint16_t>(out));
   return static_cast<uint32_t>(ch);
@@ -2286,7 +2288,7 @@ uint32_t ConvStrToUnicode(SystemServiceArguments *args) {
   if (!dstVp)
     return 0;
 
-  wchar_t *dst = __GET(wchar_t *, dstVp);
+  gwchar *dst = __GET(gwchar *, dstVp);
   dst[0] = L'\0';
   if (!srcVp)
     return dstVp;
@@ -2294,9 +2296,9 @@ uint32_t ConvStrToUnicode(SystemServiceArguments *args) {
   if (charset == 0xFFFFu)
     charset = 0x1000u;
   if (charset & 0x8000u) {
-    const wchar_t *wsrc = __GET(const wchar_t *, srcVp);
-    size_t len = std::wcslen(wsrc);
-    std::memcpy(dst, wsrc, (len + 1) * sizeof(wchar_t));
+    const gwchar *wsrc = __GET(const gwchar *, srcVp);
+    size_t len = gw_strlen(wsrc);
+    std::memcpy(dst, wsrc, (len + 1) * sizeof(gwchar));
     return dstVp;
   }
 
@@ -2640,22 +2642,22 @@ uint32_t FormatMessage(SystemServiceArguments *args) {
   if (!lpBufferVp)
     return 0;
 
-  std::wstring msg;
+  gwstring msg; // guest UTF-16
   if ((dwFlags & 0x0400u) != 0 && lpSourceVp != 0) { // FORMAT_MESSAGE_FROM_STRING
-    const wchar_t *src = __GET(const wchar_t *, lpSourceVp);
+    const gwchar *src = __GET(const gwchar *, lpSourceVp);
     if ((dwFlags & 0x0200u) != 0 || !argumentsVp) { // IGNORE_INSERTS
       msg = src;
     } else {
       const uint32_t *argArr = __GET(const uint32_t *, argumentsVp);
-      for (const wchar_t *p = src; *p; ++p) {
+      for (const gwchar *p = src; *p; ++p) {
         if (*p == L'%' && p[1] >= L'1' && p[1] <= L'9') {
           uint32_t idx = static_cast<uint32_t>(p[1] - L'1');
           uint32_t val = argArr[idx];
           if (val != 0 && sMemoryManager->isVAddrAllocated(val)) {
-            const wchar_t *sarg = __GET(const wchar_t *, val);
+            const gwchar *sarg = __GET(const gwchar *, val);
             msg += sarg;
           } else {
-            msg += VMPath::utf8_to_wstr(std::to_string(val));
+            msg += host_to_gw(VMPath::utf8_to_wstr(std::to_string(val)));
           }
           ++p;
         } else {
@@ -2696,7 +2698,7 @@ uint32_t FormatMessage(SystemServiceArguments *args) {
       text = buf;
       break;
     }
-    msg = VMPath::utf8_to_wstr(text);
+    msg = host_to_gw(VMPath::utf8_to_wstr(text));
   } else {
     return 0;
   }
@@ -2704,23 +2706,23 @@ uint32_t FormatMessage(SystemServiceArguments *args) {
   if ((dwFlags & 0x0100u) != 0) { // FORMAT_MESSAGE_ALLOCATE_BUFFER
     size_t capChars = std::max<size_t>(msg.size() + 1, nSize);
     VirtPtr outVp = 0;
-    if (sMemoryManager->DyanmicAlloc(&outVp, capChars * sizeof(wchar_t)) !=
+    if (sMemoryManager->DyanmicAlloc(&outVp, capChars * sizeof(gwchar)) !=
             ERROR_OK ||
         !outVp) {
       return 0;
     }
-    wchar_t *outPtr = __GET(wchar_t *, outVp);
-    std::memcpy(outPtr, msg.c_str(), (msg.size() + 1) * sizeof(wchar_t));
+    gwchar *outPtr = __GET(gwchar *, outVp);
+    std::memcpy(outPtr, msg.c_str(), (msg.size() + 1) * sizeof(gwchar));
     *__GET(VirtPtr *, lpBufferVp) = outVp;
     return static_cast<uint32_t>(msg.size());
   }
 
   if (nSize == 0)
     return 0;
-  wchar_t *outBuf = __GET(wchar_t *, lpBufferVp);
+  gwchar *outBuf = __GET(gwchar *, lpBufferVp);
   size_t copyLen = std::min<size_t>(msg.size(), nSize - 1);
   if (copyLen > 0)
-    std::memcpy(outBuf, msg.data(), copyLen * sizeof(wchar_t));
+    std::memcpy(outBuf, msg.data(), copyLen * sizeof(gwchar));
   outBuf[copyLen] = L'\0';
   return static_cast<uint32_t>(copyLen);
 }

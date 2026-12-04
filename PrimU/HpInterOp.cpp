@@ -1,8 +1,9 @@
 #include "Thread.h"
 #include "MemoryManager.h"
 
-#include <Windows.h>
+#include "LocalPipe.h"
 #include <thread>
+#include <chrono>
 #include <atomic>
 #include <mutex>
 #include <vector>
@@ -55,7 +56,7 @@ namespace {
     struct HpInterOp
     {
         std::thread worker;
-        HANDLE pipe = INVALID_HANDLE_VALUE;
+        LocalPipeServer pipe;
 
         Thread* guestThread;
         VirtPtr usb_buf = 0; // guest内存地址(至少64字节)
@@ -73,25 +74,12 @@ namespace {
         {
             g_hp = this;
 
-            pipe = CreateNamedPipeA(
 #ifdef TRANSPARENT
-                "\\\\.\\pipe\\primu",
+            pipe.Create("primu");
 #else
-                "\\\\.\\pipe\\hp89",
-#endif 
-                PIPE_ACCESS_DUPLEX,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                1,
-                0x4000, 0x4000,
-                100, // ms
-                nullptr
-            );
+            pipe.Create("hp89");
+#endif
 
-            if (pipe == INVALID_HANDLE_VALUE) {
-                std::cout << "CreateNamedPipe failed: " << GetLastError() << "\n";
-            }
-
-            // guest OUT -> host：让 guest 调 usb_out_cb 时，进到这里
             usb_out_cb = &HpInterOp::usb_in;
 
             worker = std::thread(&HpInterOp::handle, this);
@@ -103,11 +91,7 @@ namespace {
 
             {
                 std::lock_guard<std::mutex> lk(io_mtx);
-                if (pipe != INVALID_HANDLE_VALUE) {
-                    DisconnectNamedPipe(pipe);
-                    CloseHandle(pipe);
-                    pipe = INVALID_HANDLE_VALUE;
-                }
+                pipe.Close();
             }
 
             if (worker.joinable()) worker.join();
@@ -166,22 +150,15 @@ namespace {
 
             std::lock_guard<std::mutex> lk(io_mtx);
 
-            if (pipe == INVALID_HANDLE_VALUE || !connected.load()) {
-                // 未连接时丢弃/或你也可以改成缓存等待连接
+            if (!pipe.IsOpen() || !connected.load()) {
                 return false;
             }
 
-            DWORD written = 0;
-            BOOL ok = WriteFile(pipe, data, (DWORD)len, &written, nullptr);
-            if (!ok) {
-                DWORD e = GetLastError();
-                if (e == ERROR_BROKEN_PIPE || e == ERROR_NO_DATA) {
-                    connected = false;
-                    DisconnectNamedPipe(pipe);
-                }
+            if (!pipe.Write(data, len)) {
+                connected = false;
                 return false;
             }
-            return written == len;
+            return true;
         }
 
         // ========== pipe -> guest ==========
@@ -242,70 +219,38 @@ namespace {
 
         void handle()
         {
-            if (pipe == INVALID_HANDLE_VALUE) return;
+            if (!pipe.IsOpen()) return;
 
             std::vector<uint8_t> buf(0x1000);
 
             while (!stop.load()) {
 
-                // 连接阶段（阻塞式等待客户端）
                 if (!connected.load()) {
-                    BOOL ok = ConnectNamedPipe(pipe, nullptr);
-                    if (ok) {
+                    // Blocks until a client connects on Windows; polls on POSIX.
+                    if (pipe.PollConnect()) {
                         connected = true;
                     }
                     else {
-                        DWORD e = GetLastError();
-                        if (e == ERROR_PIPE_CONNECTED) {
-                            connected = true;
-                        }
-                        else {
-                            // 其他错误：稍等重试
-                            // std::cout << "ConnectNamedPipe error: " << e << "\n";
-                            Sleep(10);
-                            continue;
-                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                        continue;
                     }
                 }
 
-                // 有连接后读取数据
-                DWORD bytesAvail = 0;
-                if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &bytesAvail, nullptr)) {
-                    DWORD e = GetLastError();
-                    if (e == ERROR_BROKEN_PIPE) {
-                        connected = false;
-                        DisconnectNamedPipe(pipe);
-                    }
-                    Sleep(1);
+                int bytesRead = pipe.Read(buf.data(), buf.size());
+                if (bytesRead < 0) {
+                    connected = false;
+                    continue;
+                }
+                if (bytesRead == 0) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
                     continue;
                 }
 
-                if (bytesAvail == 0) {
-                    Sleep(1);
-                    continue;
-                }
-
-                if (bytesAvail > buf.size()) buf.resize(bytesAvail);
-
-                DWORD bytesRead = 0;
-                if (!ReadFile(pipe, buf.data(), (DWORD)buf.size(), &bytesRead, nullptr)) {
-                    DWORD e = GetLastError();
-                    if (e == ERROR_BROKEN_PIPE || e == ERROR_NO_DATA) {
-                        connected = false;
-                        DisconnectNamedPipe(pipe);
-                    }
-                    Sleep(1);
-                    continue;
-                }
-
-                if (bytesRead > 0) {
-                    usb_out(buf.data(), bytesRead);
-                }
+                usb_out(buf.data(), (size_t)bytesRead);
             }
         }
     };
 
-    // 全局实例
     HpInterOp _g;
 
 } // namespace
