@@ -1,0 +1,48 @@
+name: build
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libsdl2-dev libcapstone-dev libunicorn-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build
+      - name: Smoke test (no firmware, headless)
+        run: |
+          mkdir -p smoke && cd smoke
+          cp ../build/syscalls_sdk.json .
+          SDL_VIDEODRIVER=dummy timeout 10 ../build/PrimU | tee out.txt || true
+          grep -q "Loaded .* SVC names" out.txt
+
+  windows:
+    runs-on: windows-2022
+    env:
+      VCPKG_DEFAULT_TRIPLET: x64-windows
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SDL2 (vcpkg)
+        run: vcpkg install sdl2:x64-windows
+      - name: Configure
+        run: >
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+      - name: Build
+        run: cmake --build build --config Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PrimU-windows-x64
+          path: |
+            build/Release/*.exe
+            build/Release/*.dll
+            build/syscalls_sdk.json
