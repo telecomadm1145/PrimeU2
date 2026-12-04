@@ -540,6 +540,34 @@ static constexpr size_t MAX_MULTIPRESS_EVENTS = 8;
 static UIMultipressEvent touch_states[MAX_MULTIPRESS_EVENTS];
 static std::atomic<int> special_event = 0;
 static std::atomic<bool> touch = false;
+// Touch updates that arrived while an earlier BEGIN/END edge was still
+// unconsumed. Without this, a quick swipe coalesces into a single END and
+// the firmware never sees the BEGIN/MOVE sequence (e.g. slide to unlock).
+static std::deque<UIMultipressEvent> g_touch_backlog;
+static constexpr size_t MAX_TOUCH_BACKLOG = 64;
+
+static bool IsTouchEdge(uint32_t status) {
+  return status == UI_EVENT_TYPE_TOUCH_BEGIN ||
+         status == UI_EVENT_TYPE_TOUCH_END;
+}
+
+// Called with g_event_lock held after the current touch state was consumed.
+static void ConsumeTouchLocked() {
+  touch.store(false);
+  if (g_touch_backlog.empty())
+    return;
+  UIMultipressEvent next = g_touch_backlog.front();
+  g_touch_backlog.pop_front();
+  // Collapse consecutive moves of the same finger into the latest one.
+  while (!IsTouchEdge(next.status) && !g_touch_backlog.empty() &&
+         g_touch_backlog.front().finger_id == next.finger_id &&
+         !IsTouchEdge(g_touch_backlog.front().status)) {
+    next = g_touch_backlog.front();
+    g_touch_backlog.pop_front();
+  }
+  touch_states[next.finger_id] = next;
+  touch.store(true);
+}
 static uint32_t g_pen_down = 0; // 1 = down, 8 = up, 0 = cleared
 static uint16_t g_last_pen_x = 0;
 static uint16_t g_last_pen_y = 0;
@@ -558,11 +586,21 @@ void TouchUpdate(int x, int y, int finger_id, ui_event_type_e status) {
   if (finger_id < 0 || finger_id >= (int)MAX_MULTIPRESS_EVENTS)
     return;
   std::lock_guard lg(g_event_lock);
-  touch_states[finger_id].finger_id = finger_id;
-  touch_states[finger_id].touch_x = x;
-  touch_states[finger_id].touch_y = y;
-  touch_states[finger_id].status = status;
-  touch.store(true);
+  UIMultipressEvent ev = touch_states[finger_id];
+  ev.finger_id = finger_id;
+  ev.touch_x = x;
+  ev.touch_y = y;
+  ev.status = status;
+  if (touch.load() &&
+      (!g_touch_backlog.empty() ||
+       IsTouchEdge(touch_states[finger_id].status))) {
+    if (g_touch_backlog.size() >= MAX_TOUCH_BACKLOG)
+      g_touch_backlog.pop_front();
+    g_touch_backlog.push_back(ev);
+  } else {
+    touch_states[finger_id] = ev;
+    touch.store(true);
+  }
 
   if (finger_id == 0) {
     g_last_pen_x = static_cast<uint16_t>(x);
@@ -615,7 +653,7 @@ restart:
               touch_states[i];
       }
       event.available_multipress_events = 8;
-      touch.store(false);
+      ConsumeTouchLocked();
       return 0;
     }
     if (!g_events_queue.empty()) {
@@ -693,6 +731,7 @@ uint32_t ClearAllEvents(SystemServiceArguments *args) {
   g_pen_events_queue.clear();
   special_event.store(0);
   touch.store(false);
+  g_touch_backlog.clear();
   g_pen_down = 0;
   g_last_pen_x = 0;
   g_last_pen_y = 0;
@@ -931,10 +970,10 @@ uint32_t PenDelay(SystemServiceArguments *args) {
       if (touch.load()) {
         for (size_t i = 0; i < MAX_MULTIPRESS_EVENTS; ++i) {
           if (touch_states[i].status == UI_EVENT_TYPE_TOUCH_BEGIN) {
-            touch.store(false);
             g_last_pen_x = touch_states[i].touch_x;
             g_last_pen_y = touch_states[i].touch_y;
             g_pen_down = 1;
+            ConsumeTouchLocked();
             if (outX && outY) {
               *outX = g_last_pen_x;
               *outY = g_last_pen_y;
@@ -1117,8 +1156,16 @@ static uint32_t ExtractPeEntryVa(uint32_t imageBase) {
   return entryRva ? (imageBase + entryRva) : 0;
 }
 
+static std::string DescribeResArg(uint32_t v) {
+  if (v < 0x10000u)
+    return "#" + std::to_string(v);
+  const gwchar *w = __GET(const gwchar *, v);
+  return w ? "\"" + VMPath::wstr_to_utf8(gw_to_host(w)) + "\"" : "?";
+}
+
 uint32_t _FindResourceW(SystemServiceArguments *args) {
-  printf("Warn: FindResourceW stub!!!\n");
+  printf("Warn: FindResourceW stub!!! hMod=%08X name=%s type=%s\n", args->r0,
+         DescribeResArg(args->r1).c_str(), DescribeResArg(args->r2).c_str());
   return 0;
 }
 
@@ -1883,7 +1930,24 @@ uint32_t _CloseFile(SystemServiceArguments *args) {
 static VirtPtr OpenLoaderFileForVmPath(const std::string &vmPath) {
   if (vmPath.empty())
     return 0;
-  uint32_t cart = VFileSystem::instance().open(vmPath.c_str(), "rb");
+  // The firmware reads its resources (strings, fonts, ...) through the
+  // program's loader fd, which on hardware refers to the companion data
+  // file (e.g. armfir.elf -> armfir.dat). Prefer "<stem>.dat" if present.
+  std::string dataVm = vmPath;
+  {
+    size_t dot = dataVm.find_last_of('.');
+    size_t sep = dataVm.find_last_of("\\/");
+    if (dot != std::string::npos && (sep == std::string::npos || dot > sep))
+      dataVm = dataVm.substr(0, dot) + ".dat";
+    else
+      dataVm += ".dat";
+  }
+  uint32_t cart = 0;
+  if (NormalizeVmPathKey(dataVm) != NormalizeVmPathKey(vmPath) &&
+      fs::exists(VMPath::toHost(dataVm.c_str())))
+    cart = VFileSystem::instance().open(dataVm.c_str(), "rb");
+  if (!cart)
+    cart = VFileSystem::instance().open(vmPath.c_str(), "rb");
   if (!cart)
     return 0;
   VirtPtr vp = 0;

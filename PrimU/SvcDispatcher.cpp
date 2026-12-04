@@ -10,6 +10,7 @@
 #include "Perf.h"
 
 #include <cstdio>
+#include <cstdlib>
 
 RollingLogBuffer<SVCCallRecord> g_svcCallLog(1024);
 
@@ -46,6 +47,15 @@ static void svc_hook(uc_engine* uc, uint64_t address, uint32_t size,
 		uc_reg_write(uc, UC_ARM_REG_SP, &sp);
 		uc_reg_write(uc, UC_ARM_REG_PC, &lr);
 		return;
+	}
+	static const bool s_trace = [] {
+		const char* e = std::getenv("PRIMU_TRACE_SVC");
+		return e && e[0] && e[0] != '0';
+	}();
+	if (s_trace) {
+		const char* name = SVCNameRegistry::Instance().Lookup(SVC);
+		printf("[SVC] T%d %05X %s(%08X, %08X, %08X, %08X) lr=%08X\n",
+			currentThreadId, SVC, name ? name : "?", r0, r1, r2, r3, lr - 4);
 	}
 	PERF_COUNT(svcCount);
 	uint32_t return_value;
