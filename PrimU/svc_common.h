@@ -51,6 +51,13 @@ bool isDriveAvailable(char drive);
 
 // 字符串工具
 std::string normalize_slashes(std::string s);
+/// Internal host paths use '\\' (the Windows form). On other hosts this turns
+/// one into a real path: '/' separators, and each component matched
+/// case-insensitively against what exists on disk (the guest's file system is
+/// case-insensitive). Identity on Windows.
+std::string native(const std::string &hostPath);
+/// Join a host directory and a file name with the native separator.
+std::string joinHost(const std::string &dir, const std::string &name);
 std::string wstr_to_utf8(const std::wstring &w);
 std::wstring utf8_to_wstr(const std::string &s);
 

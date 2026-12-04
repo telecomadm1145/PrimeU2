@@ -10,6 +10,7 @@
 #include "MemoryManager.h"
 #include "PELoader.h"
 #include "PeFormat.h"
+#include "svc_common.h"
 #ifndef _WIN32
 #include <cerrno>
 #include <iconv.h>
@@ -230,7 +231,7 @@ static ErrorCode ResolveImports(PEImage& img, const std::vector<uint8_t>& fileBu
             loaded[dllName] = depImg; // placeholder
 
             // attempt to find DLL file in systemDir
-            std::string depPath = systemDir + "\\" + dllName;
+            std::string depPath = VMPath::joinHost(systemDir, dllName);
             std::vector<uint8_t> depBuf;
             if (!ReadFileToVector(depPath, depBuf)) {
                 // not found -> leave dep as nullptr; we'll generate stubs for its functions

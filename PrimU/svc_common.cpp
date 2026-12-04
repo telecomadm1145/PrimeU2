@@ -21,6 +21,68 @@ static std::array<std::string, 26> g_cwds;
 static char g_currentDrive = 'A';
 static std::once_flag g_init_flag;
 
+#ifdef _WIN32
+std::string VMPath::native(const std::string &hostPath) { return hostPath; }
+std::string VMPath::joinHost(const std::string &dir, const std::string &name) {
+  return dir + "\\" + name;
+}
+#else
+static bool EqualsNoCaseAscii(const std::string &a, const std::string &b) {
+  if (a.size() != b.size())
+    return false;
+  for (size_t i = 0; i < a.size(); ++i)
+    if (std::tolower((unsigned char)a[i]) != std::tolower((unsigned char)b[i]))
+      return false;
+  return true;
+}
+
+std::string VMPath::native(const std::string &hostPath) {
+  std::string s = hostPath;
+  std::replace(s.begin(), s.end(), '\\', '/');
+  if (s.empty())
+    return s;
+  // Walk component by component; keep the first component that matches
+  // exactly, otherwise pick a case-insensitive match from the directory.
+  fs::path cur = (s[0] == '/') ? fs::path("/") : fs::path();
+  std::error_code ec;
+  size_t pos = (s[0] == '/') ? 1 : 0;
+  bool resolving = true;
+  while (pos <= s.size()) {
+    size_t next = s.find('/', pos);
+    std::string comp =
+        s.substr(pos, next == std::string::npos ? std::string::npos : next - pos);
+    if (!comp.empty()) {
+      fs::path cand = cur / comp;
+      if (resolving && comp != "." && comp != ".." && !fs::exists(cand, ec)) {
+        bool found = false;
+        fs::path dir = cur.empty() ? fs::path(".") : cur;
+        for (const auto &e : fs::directory_iterator(dir, ec)) {
+          if (EqualsNoCaseAscii(e.path().filename().string(), comp)) {
+            cand = cur / e.path().filename();
+            found = true;
+            break;
+          }
+        }
+        if (!found)
+          resolving = false; // the rest does not exist yet (e.g. a new file)
+      }
+      cur = cand;
+    }
+    if (next == std::string::npos)
+      break;
+    pos = next + 1;
+  }
+  std::string out = cur.string();
+  if (!s.empty() && s.back() == '/' && (out.empty() || out.back() != '/'))
+    out.push_back('/');
+  return out;
+}
+
+std::string VMPath::joinHost(const std::string &dir, const std::string &name) {
+  return native(dir + "/" + name);
+}
+#endif
+
 void VMPath::init() {
   std::call_once(g_init_flag, []() {
     for (int i = 0; i < 26; ++i) {
@@ -30,7 +92,7 @@ void VMPath::init() {
       g_cwds[i] = root;
       try {
         if (i == 0 || i == 2)
-          fs::create_directories(root);
+          fs::create_directories(native(root));
       } catch (...) {
       }
     }
@@ -74,7 +136,7 @@ std::string VMPath::toHost(const char *vmPath) {
   init();
 
   if (!vmPath) {
-    return normalize_slashes(g_cwds[g_currentDrive - 'A']);
+    return native(normalize_slashes(g_cwds[g_currentDrive - 'A']));
   }
 
   std::string s(vmPath);
@@ -94,7 +156,8 @@ std::string VMPath::toHost(const char *vmPath) {
     std::string rest = s.substr(2);
     if (!rest.empty() && (rest[0] == '\\' || rest[0] == '/'))
       rest.erase(rest.begin());
-    return normalize_slashes(std::string("prime_data\\") + drive + "\\" + rest);
+    return native(
+        normalize_slashes(std::string("prime_data\\") + drive + "\\" + rest));
   }
 
   // absolute path starting with '\' or '/'
@@ -102,18 +165,20 @@ std::string VMPath::toHost(const char *vmPath) {
     std::string rest = s;
     while (!rest.empty() && (rest[0] == '\\' || rest[0] == '/'))
       rest.erase(rest.begin());
-    return normalize_slashes(g_cwds[g_currentDrive - 'A'] + rest);
+    return native(normalize_slashes(g_cwds[g_currentDrive - 'A'] + rest));
   }
 
   // relative path
   std::string base = g_cwds[g_currentDrive - 'A'];
   std::string out = base + s;
   try {
-    fs::path p(out);
+    // lexically_normal only understands '\\' on Windows, so normalise in the
+    // native form.
+    fs::path p(native(normalize_slashes(out)));
     p = p.lexically_normal();
-    return normalize_slashes(p.string());
+    return native(normalize_slashes(p.string()));
   } catch (...) {
-    return normalize_slashes(out);
+    return native(normalize_slashes(out));
   }
 }
 
@@ -130,7 +195,8 @@ std::string VMPath::toVM(const char *hostPath) {
     return std::string(1, g_currentDrive) + ":\\";
   }
 
-  std::string s(hostPath);
+  // Accept both the internal '\\' form and native paths from toHost().
+  std::string s = normalize_slashes(hostPath);
   std::string lower = s;
   std::transform(lower.begin(), lower.end(), lower.begin(),
                  [](unsigned char c) { return (char)std::tolower(c); });
@@ -184,10 +250,10 @@ bool VMPath::chdir(const std::string &vmDirSpec) {
 
   auto applyPath = [](const std::string &mapped, char drive) -> bool {
     try {
-      fs::path p(mapped);
+      fs::path p(native(normalize_slashes(mapped)));
       p = p.lexically_normal();
       fs::create_directories(p);
-      std::string pstr = p.string();
+      std::string pstr = normalize_slashes(p.string());
       g_cwds[drive - 'A'] =
           normalize_slashes(pstr) + ((pstr.back() == '\\') ? "" : "\\");
       g_currentDrive = drive;
@@ -264,7 +330,7 @@ bool VMPath::isDriveAvailable(char drive) {
   if (d < 'A' || d > 'Z')
     return false;
   std::error_code ec;
-  std::string root = std::string("prime_data\\") + d;
+  std::string root = native(std::string("prime_data\\") + d);
   return fs::is_directory(fs::path(root), ec);
 }
 

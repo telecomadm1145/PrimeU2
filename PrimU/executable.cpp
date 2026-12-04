@@ -3,7 +3,8 @@
 #include "MemoryBlock.h"
 #include "MemoryManager.h"
 #include "executable.h"
-#include "PeFormat.h"     // IMAGE_DOS_HEADER, IMAGE_NT_HEADERS, IMAGE_SECTION_HEADER, IMAGE_FILE_MACHINE_ARM
+#include "PeFormat.h"
+#include "svc_common.h"     // IMAGE_DOS_HEADER, IMAGE_NT_HEADERS, IMAGE_SECTION_HEADER, IMAGE_FILE_MACHINE_ARM
 #include <fstream>
 #include <vector>
 #include <algorithm>
@@ -15,7 +16,7 @@
 ErrorCode Executable::Load()
 {
 	{
-		std::string kernel(".\\PRIME_OS.ROM");
+		std::string kernel("PRIME_OS.ROM");
 		std::vector<uint8_t> _kernelImage;
 		if (!ReadFileToVector(kernel, _kernelImage)) return ERROR_LOADER_READER_FAIL;
 
@@ -91,7 +92,7 @@ ErrorCode Executable::Load()
 		// ... 保持原有代码不变 ...
 		// (如果 LoadPEImage 内部也调用了 StaticAlloc，请记得在里面也加上权限参数)
 		PEImage img;
-		std::string sysdir = std::string(".\\prime_data\\A\\WINDOW\\SYSTEM");
+		std::string sysdir = VMPath::toHost("A:\\WINDOW\\SYSTEM");
 		runningApplicationImagePath = _path;
 		ErrorCode err = LoadPEImage(_path, img, sysdir);
 		if (err != ERROR_OK) return err;
