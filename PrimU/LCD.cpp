@@ -505,6 +505,86 @@ LCD::LCD() {
         if (f)
           *f = d;
       };
+      // Calculator face: LCD plus keypad. Uses Prime_compact.bmp when it is
+      // present (keys are invisible buttons over the picture); otherwise
+      // draws labelled buttons on a 320x620 layout with the LCD on top.
+      // `s` scales the whole face (compact/phone mode fits it to the window).
+      auto drawCalc = [&](float s) {
+        static bool keystat[256]{};
+        static bool show_img = true;
+        bool have_img = srf && txt;
+        float w = have_img ? (float)srf->w : 320.0f;
+        float h = have_img ? (float)srf->h : 620.0f;
+        bool img = have_img && show_img;
+        auto bias = ImGui::GetCursorPos();
+        if (img)
+          ImGui::Image((void *)txt, ImVec2(w * s, h * s));
+        else
+          ImGui::Dummy(ImVec2(w * s, h * s));
+        auto bias2 = ImGui::GetCursorPos();
+        int i = 0;
+        for (auto b : mapping) {
+          ImVec2 pos = ImVec2(b.x / 100.0f * w * s, b.y / 100.0f * h * s);
+          ImVec2 sz = ImVec2(b.width / 100.0f * w * s, b.height / 100.0f * h * s);
+          ImGui::SetCursorPos({bias.x + pos.x, bias.y + pos.y});
+          if (img)
+            ImGui::InvisibleButton(b.name, sz);
+          else
+            ImGui::Button(b.name, sz);
+
+          if (keystat[i] ^ ImGui::IsItemActive()) {
+            keystat[i] = !keystat[i];
+            UIMultipressEvent uimp;
+            uimp.key_code0 = b.deviceKeyCode;
+            uimp.status = keystat[i] ? UI_EVENT_TYPE_KEY : UI_EVENT_TYPE_KEY_UP;
+            EnqueueEvent(uimp);
+          }
+          ++i;
+        }
+        ImGui::SetCursorPos(bias);
+        ImVec2 lcd_pos = ImGui::GetCursorScreenPos();
+        ImGui::Image((void *)(intptr_t)lcd_texture, ImVec2(320 * s, 240 * s));
+
+        bool is_hovered = ImGui::IsItemHovered();
+        static bool is_dragging = false;
+        auto lcdPoint = [&](int &tx, int &ty) {
+          ImVec2 m = ImGui::GetMousePos();
+          tx = (int)((m.x - lcd_pos.x) / s);
+          ty = (int)((m.y - lcd_pos.y) / s);
+          tx = tx < 0 ? 0 : tx > 319 ? 319 : tx;
+          ty = ty < 0 ? 0 : ty > 239 ? 239 : ty;
+        };
+        // 处理触控事件，与 Win32 的 WM_LBUTTONDOWN/UP/MOVE 保持一致行为
+        if (is_hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+          is_dragging = true;
+          int tx, ty;
+          lcdPoint(tx, ty);
+          TouchUpdate(tx, ty, 0, UI_EVENT_TYPE_TOUCH_BEGIN);
+        }
+        if (is_dragging) {
+          int tx, ty;
+          lcdPoint(tx, ty);
+          if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+            is_dragging = false;
+            TouchUpdate(tx, ty, 0, UI_EVENT_TYPE_TOUCH_END);
+          } else if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
+            TouchUpdate(tx, ty, 0, UI_EVENT_TYPE_TOUCH_MOVE);
+          }
+        }
+        ImGui::SetCursorPos(bias2);
+        if (have_img)
+          ImGui::Checkbox("Show Image", &show_img);
+        return ImVec2(w, h);
+      };
+#ifdef __ANDROID__
+      const bool compactUi = true;
+#else
+      const bool compactUi = [] {
+        const char *e = std::getenv("PRIMU_UI");
+        return e && std::strcmp(e, "compact") == 0;
+      }();
+#endif
+
       // Redraw only when something changed: the LCD contents, host input
       // within the last second, or every 250 ms so the debug panels still
       // refresh. A full ImGui frame at 60 Hz costs about a core with
@@ -563,6 +643,27 @@ LCD::LCD() {
           ImGui_ImplSDLRenderer2_NewFrame();
           ImGui_ImplSDL2_NewFrame();
           ImGui::NewFrame();
+          if (compactUi) {
+            // Phone-style UI: only the calculator, scaled to the window.
+            const ImGuiViewport *vp = ImGui::GetMainViewport();
+            ImGui::SetNextWindowPos(vp->WorkPos);
+            ImGui::SetNextWindowSize(vp->WorkSize);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+            ImGui::Begin("PrimU", nullptr,
+                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                             ImGuiWindowFlags_NoSavedSettings |
+                             ImGuiWindowFlags_NoBringToFrontOnFocus);
+            bool have_img = srf && txt;
+            float fw = have_img ? (float)srf->w : 320.0f;
+            float fh = have_img ? (float)srf->h : 620.0f;
+            float sc = std::min(vp->WorkSize.x / fw, vp->WorkSize.y / fh);
+            ImGui::SetWindowFontScale(sc > 1.0f ? sc * 0.8f : 1.0f);
+            ImGui::SetCursorPos(ImVec2((vp->WorkSize.x - fw * sc) / 2,
+                                       (vp->WorkSize.y - fh * sc) / 2));
+            drawCalc(sc);
+            ImGui::End();
+            ImGui::PopStyleVar();
+          } else {
           ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(),
                                        ImGuiDockNodeFlags_PassthruCentralNode);
           ImGui::SetNextWindowDockID(
@@ -592,75 +693,7 @@ LCD::LCD() {
           if (ImGui::Button("Toggle Timer"))
             timer_running = !timer_running;
           ImGui::Text("Memory: %d bytes", sMemoryManager->HeapAllocCount.load());
-          static bool keystat[256]{};
-          static bool show_img = true;
-          if (srf && txt) {
-            auto w = srf->w, h = srf->h;
-            auto bias = ImGui::GetCursorPos();
-            if (show_img)
-              ImGui::Image((void *)txt, ImVec2(w, h));
-            auto bias2 = ImGui::GetCursorPos();
-            int i = 0;
-            for (auto b : mapping) {
-              ImVec2 pos = ImVec2(b.x / 100.0f * w, b.y / 100.0f * h);
-              ImVec2 sz = ImVec2(b.width / 100.0f * w, b.height / 100.0f * h);
-              ImGui::SetCursorPos({bias.x + pos.x, bias.y + pos.y});
-              if (show_img)
-                ImGui::InvisibleButton(b.name, sz);
-              else
-                ImGui::Button(b.name, sz);
-
-              if (keystat[i] ^ ImGui::IsItemActive()) {
-                keystat[i] = !keystat[i];
-                UIMultipressEvent uimp;
-                uimp.key_code0 = b.deviceKeyCode;
-                uimp.status =
-                    keystat[i] ? UI_EVENT_TYPE_KEY : UI_EVENT_TYPE_KEY_UP;
-                EnqueueEvent(uimp);
-              }
-              ++i;
-            }
-            ImGui::SetCursorPos(bias);
-            ImVec2 lcd_pos = ImGui::GetCursorScreenPos();
-            ImGui::Image((void *)(intptr_t)lcd_texture, ImVec2(320, 240));
-
-            bool is_hovered = ImGui::IsItemHovered();
-            static bool is_dragging = false;
-
-            // 处理触控事件，与 Win32 的 WM_LBUTTONDOWN/UP/MOVE 保持一致行为
-            if (is_hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-              is_dragging = true;
-              ImVec2 mouse_pos = ImGui::GetMousePos();
-              TouchUpdate((uint16_t)(mouse_pos.x - lcd_pos.x),
-                          (uint16_t)(mouse_pos.y - lcd_pos.y), 0,
-                          UI_EVENT_TYPE_TOUCH_BEGIN);
-            }
-            if (is_dragging) {
-              ImVec2 mouse_pos = ImGui::GetMousePos();
-              int tx = (int)(mouse_pos.x - lcd_pos.x);
-              int ty = (int)(mouse_pos.y - lcd_pos.y);
-              // 限制坐标在 0~319, 0~239 范围内
-              if (tx < 0)
-                tx = 0;
-              if (tx >= 320)
-                tx = 319;
-              if (ty < 0)
-                ty = 0;
-              if (ty >= 240)
-                ty = 239;
-
-              if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-                is_dragging = false;
-                TouchUpdate((uint16_t)tx, (uint16_t)ty, 0,
-                            UI_EVENT_TYPE_TOUCH_END);
-              } else if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
-                TouchUpdate((uint16_t)tx, (uint16_t)ty, 0,
-                            UI_EVENT_TYPE_TOUCH_MOVE);
-              }
-            }
-            ImGui::SetCursorPos(bias2);
-            ImGui::Checkbox("Show Image", &show_img);
-          }
+          drawCalc(1.0f);
           ImGui::End();
           // ===== Desktop Component Explorer =====
           {
@@ -1089,6 +1122,7 @@ LCD::LCD() {
             }
             ImGui::End();
           }
+          } // !compactUi
           ImGui::EndFrame();
           ImGui::Render();
           ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData());
