@@ -203,6 +203,12 @@
     <ClInclude Include="SyncPrimitives.h" />
     <ClInclude Include="Thread.h" />
     <ClInclude Include="ThreadHandler.h" />
+    <ClInclude Include="Perf.h" />
+    <ClInclude Include="Platform.h" />
+    <ClInclude Include="PeFormat.h" />
+    <ClInclude Include="NetCompat.h" />
+    <ClInclude Include="LocalPipe.h" />
+    <ClInclude Include="StdSyncPrimitives.h" />
     <ClInclude Include="TimerController.h" />
     <ClInclude Include="ui.h" />
     <ClInclude Include="vprintf.h" />
@@ -243,6 +249,10 @@
     <ClCompile Include="svc_gdi.cpp" />
     <ClCompile Include="svc_krnl.cpp" />
     <ClCompile Include="svc_thread.cpp" />
+    <ClCompile Include="Perf.cpp" />
+    <ClCompile Include="Platform.cpp" />
+    <ClCompile Include="LocalPipe.cpp" />
+    <ClCompile Include="StdSyncPrimitives.cpp" />
     <ClCompile Include="svc_system.cpp" />
     <ClCompile Include="MemoryBlock.cpp" />
 

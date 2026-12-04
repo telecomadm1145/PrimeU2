@@ -6,9 +6,12 @@
 #pragma once
 
 #include "targetver.h"
+#include "Platform.h"
 
 #include <stdio.h>
+#ifdef _WIN32
 #include <tchar.h>
+#endif
 #include <stdint.h>
 #include <cstdlib>
 #include <map>

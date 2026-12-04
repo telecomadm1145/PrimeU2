@@ -1,0 +1,60 @@
+plugins {
+    id 'com.android.application'
+}
+
+def depsDir = "${rootDir}/deps"
+
+android {
+    namespace 'org.primu'
+    compileSdk 35
+    ndkVersion '27.2.12479018'
+
+    defaultConfig {
+        applicationId 'org.primu'
+        // iconv in bionic needs API 28.
+        minSdk 28
+        targetSdk 35
+        versionCode 1
+        versionName '0.1'
+        externalNativeBuild {
+            cmake {
+                arguments "-DPRIMU_ANDROID_DEPS=${depsDir}", '-DANDROID_STL=c++_shared'
+                // armeabi-v7a runs the firmware natively (shim backend);
+                // arm64-v8a uses Unicorn (many 64-bit CPUs have no AArch32).
+                abiFilters 'armeabi-v7a', 'arm64-v8a'
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            // Unsigned-release builds are signed with the debug key so the
+            // APK installs; use your own key for distribution.
+            signingConfig signingConfigs.debug
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path '../../CMakeLists.txt'
+            version '3.22.1+'
+        }
+    }
+    sourceSets.main {
+        java.srcDirs += "${depsDir}/SDL2/android-project/app/src/main/java"
+        assets.srcDirs += "${buildDir}/generated/primu-assets"
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+def copyAssets = tasks.register('copyPrimuAssets', Copy) {
+    from "${rootDir}/../PrimU/syscalls_sdk.json"
+    into "${buildDir}/generated/primu-assets"
+}
+preBuild.dependsOn copyAssets

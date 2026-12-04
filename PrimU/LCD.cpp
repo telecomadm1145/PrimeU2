@@ -1,6 +1,7 @@
 // LCD.cpp
 // --- Include your project header ---
 #include "LCD.h"
+#include "Perf.h"
 #include "svclogwin.h"
 #include "ui.h"
 
@@ -10,7 +11,9 @@
 #include <map>
 #include <mutex>
 #include <thread>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include "PrimeObj.h"
 #include "imgui.h"
@@ -26,6 +29,7 @@
 // Since we cannot modify the LCD struct, we use a global map to associate
 // an LCD instance with its window thread and handle. A mutex ensures thread
 // safety.
+#ifdef _WIN32
 struct WindowInfo {
   std::thread windowThread;
   HWND windowHandle = nullptr;
@@ -96,6 +100,67 @@ std::map<int, int> vk_to_device_keymap = {
     {'M', 0xB1},   // 应用
     {'B', 0xe047}, // 主屏幕
 };
+#endif // _WIN32
+
+// Host keyboard -> HP Prime key code for the SDL window. Same layout as the
+// Win32 LCD window's map; uses the codes from `mapping` below for + and -.
+static int SdlKeyToDevice(SDL_Keycode k) {
+  switch (k) {
+  case SDLK_ESCAPE: return 0x01;
+  case SDLK_LEFT: return 0x02;
+  case SDLK_UP: return 0x03;
+  case SDLK_RIGHT: return 0x04;
+  case SDLK_DOWN: return 0x05;
+  case SDLK_BACKSPACE: return 0x0C;
+  case SDLK_RETURN: case SDLK_KP_ENTER: return 0x0D;
+  case SDLK_SPACE: return 0x20;
+  case SDLK_LSHIFT: case SDLK_RSHIFT: return 0x8B;
+  case SDLK_0: case SDLK_KP_0: return 0x30;
+  case SDLK_1: case SDLK_KP_1: return 0x59;
+  case SDLK_2: case SDLK_KP_2: return 0x5A;
+  case SDLK_3: case SDLK_KP_3: return 0x33;
+  case SDLK_4: case SDLK_KP_4: return 0x55;
+  case SDLK_5: case SDLK_KP_5: return 0x56;
+  case SDLK_6: case SDLK_KP_6: return 0x57;
+  case SDLK_7: case SDLK_KP_7: return 0x51;
+  case SDLK_8: case SDLK_KP_8: return 0x52;
+  case SDLK_9: case SDLK_KP_9: return 0x53;
+  case SDLK_x: return 0x44;
+  case SDLK_COMMA: return 0x4F;
+  case SDLK_SLASH: case SDLK_KP_DIVIDE: return 0x54;
+  case SDLK_KP_MULTIPLY: case SDLK_ASTERISK: return 0x58;
+  case SDLK_PERIOD: case SDLK_KP_PERIOD: return 0xB8;
+  case SDLK_PLUS: case SDLK_EQUALS: case SDLK_KP_PLUS: return 0xB7;
+  case SDLK_MINUS: case SDLK_KP_MINUS: return 0xB9;
+  case SDLK_q: return 0x41;
+  case SDLK_w: return 0x42;
+  case SDLK_e: return 0x43;
+  case SDLK_r: return 0x45;
+  case SDLK_t: return 0x46;
+  case SDLK_y: return 0x47;
+  case SDLK_u: return 0x48;
+  case SDLK_i: return 0x49;
+  case SDLK_o: return 0x4A;
+  case SDLK_p: return 0x4B;
+  case SDLK_a: return 0x4C;
+  case SDLK_s: return 0x4D;
+  case SDLK_d: return 0x4E;
+  case SDLK_f: return 0x50;
+  case SDLK_g: return 0x83;
+  case SDLK_h: return 0x91;
+  case SDLK_j: return 0x93;
+  case SDLK_k: return 0xB2;
+  case SDLK_l: return 0xB3;
+  case SDLK_z: return 0xB4;
+  case SDLK_c: return 0xB5;
+  case SDLK_v: return 0xB6;
+  case SDLK_n: return 0x95;
+  case SDLK_m: return 0xB1;
+  case SDLK_b: return 0xe047;
+  default: return -1;
+  }
+}
+
 struct KeyMapping {
   const char *name;
   float x;
@@ -194,7 +259,8 @@ void LCDHandler::InitActiveLCD() {
     __debugbreak();
 
   *__GET(uint32_t *, _activeLCDPtr) =
-      reinterpret_cast<uint32_t>(_activeLCD->LCDMagicPtr);
+      static_cast<uint32_t>(
+          reinterpret_cast<uintptr_t>(_activeLCD->LCDMagicPtr));
 }
 
 void LCDHandler::DeleteActiveLCD() {
@@ -379,10 +445,12 @@ LCD::LCD() {
 
   // --- Launch Window Thread ---
   {
+#ifdef _WIN32
     std::lock_guard<std::mutex> lock(g_LcdWindowMapMutex);
     // Create a new entry in the map and launch the thread
     g_LcdWindowMap[this].isExiting = false;
     g_LcdWindowMap[this].windowThread = std::thread(WindowThreadProc, this);
+#endif
     std::thread([&]() {
       SDL_Init(0);
       bool busy = false;
@@ -418,7 +486,9 @@ LCD::LCD() {
         while (running) {
           if (!busy)
             SDL_PushEvent(&se);
-          SDL_Delay(1);
+          // ~60 Hz. This used to be 1 ms, which redrew the whole ImGui frame
+          // up to 1000 times a second.
+          SDL_Delay(16);
         }
       });
       t3.detach();
@@ -435,13 +505,115 @@ LCD::LCD() {
         if (f)
           *f = d;
       };
+      // Calculator face: LCD plus keypad. Uses Prime_compact.bmp when it is
+      // present (keys are invisible buttons over the picture); otherwise
+      // draws labelled buttons on a 320x620 layout with the LCD on top.
+      // `s` scales the whole face (compact/phone mode fits it to the window).
+      auto drawCalc = [&](float s) {
+        static bool keystat[256]{};
+        static bool show_img = true;
+        bool have_img = srf && txt;
+        float w = have_img ? (float)srf->w : 320.0f;
+        float h = have_img ? (float)srf->h : 620.0f;
+        bool img = have_img && show_img;
+        auto bias = ImGui::GetCursorPos();
+        if (img)
+          ImGui::Image((void *)txt, ImVec2(w * s, h * s));
+        else
+          ImGui::Dummy(ImVec2(w * s, h * s));
+        auto bias2 = ImGui::GetCursorPos();
+        int i = 0;
+        for (auto b : mapping) {
+          ImVec2 pos = ImVec2(b.x / 100.0f * w * s, b.y / 100.0f * h * s);
+          ImVec2 sz = ImVec2(b.width / 100.0f * w * s, b.height / 100.0f * h * s);
+          ImGui::SetCursorPos({bias.x + pos.x, bias.y + pos.y});
+          if (img)
+            ImGui::InvisibleButton(b.name, sz);
+          else
+            ImGui::Button(b.name, sz);
+
+          if (keystat[i] ^ ImGui::IsItemActive()) {
+            keystat[i] = !keystat[i];
+            UIMultipressEvent uimp;
+            uimp.key_code0 = b.deviceKeyCode;
+            uimp.status = keystat[i] ? UI_EVENT_TYPE_KEY : UI_EVENT_TYPE_KEY_UP;
+            EnqueueEvent(uimp);
+          }
+          ++i;
+        }
+        ImGui::SetCursorPos(bias);
+        ImVec2 lcd_pos = ImGui::GetCursorScreenPos();
+        ImGui::Image((void *)(intptr_t)lcd_texture, ImVec2(320 * s, 240 * s));
+
+        bool is_hovered = ImGui::IsItemHovered();
+        static bool is_dragging = false;
+        auto lcdPoint = [&](int &tx, int &ty) {
+          ImVec2 m = ImGui::GetMousePos();
+          tx = (int)((m.x - lcd_pos.x) / s);
+          ty = (int)((m.y - lcd_pos.y) / s);
+          tx = tx < 0 ? 0 : tx > 319 ? 319 : tx;
+          ty = ty < 0 ? 0 : ty > 239 ? 239 : ty;
+        };
+        // 处理触控事件，与 Win32 的 WM_LBUTTONDOWN/UP/MOVE 保持一致行为
+        if (is_hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+          is_dragging = true;
+          int tx, ty;
+          lcdPoint(tx, ty);
+          TouchUpdate(tx, ty, 0, UI_EVENT_TYPE_TOUCH_BEGIN);
+        }
+        if (is_dragging) {
+          int tx, ty;
+          lcdPoint(tx, ty);
+          if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+            is_dragging = false;
+            TouchUpdate(tx, ty, 0, UI_EVENT_TYPE_TOUCH_END);
+          } else if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
+            TouchUpdate(tx, ty, 0, UI_EVENT_TYPE_TOUCH_MOVE);
+          }
+        }
+        ImGui::SetCursorPos(bias2);
+        if (have_img)
+          ImGui::Checkbox("Show Image", &show_img);
+        return ImVec2(w, h);
+      };
+#ifdef __ANDROID__
+      const bool compactUi = true;
+#else
+      const bool compactUi = [] {
+        const char *e = std::getenv("PRIMU_UI");
+        return e && std::strcmp(e, "compact") == 0;
+      }();
+#endif
+
+      // Redraw only when something changed: the LCD contents, host input
+      // within the last second, or every 250 ms so the debug panels still
+      // refresh. A full ImGui frame at 60 Hz costs about a core with
+      // software GL even when the calculator screen is static.
+      std::vector<uint8_t> lastLcd(320 * 240 * 4);
+      bool haveLastLcd = false;
+      uint32_t lastInputTick = SDL_GetTicks();
+      uint32_t lastDrawTick = 0;
       while (1) {
         SDL_Event event{};
         busy = false;
-        if (!SDL_PollEvent(&event))
+        // Block instead of spinning on SDL_PollEvent (that kept one host core
+        // at 100% for the UI thread alone).
+        if (!SDL_WaitEventTimeout(&event, 100))
           continue;
         busy = true;
         if (event.type == frame_event) {
+          uint32_t now = SDL_GetTicks();
+          bool lcdChanged =
+              !haveLastLcd ||
+              std::memcmp(lastLcd.data(), this->buffer, lastLcd.size()) != 0;
+          if (!lcdChanged && now - lastInputTick > 1000 &&
+              now - lastDrawTick < 250)
+            continue;
+          if (lcdChanged) {
+            std::memcpy(lastLcd.data(), this->buffer, lastLcd.size());
+            haveLastLcd = true;
+          }
+          lastDrawTick = now;
           // ================= 新增：每帧更新 LCD 纹理 =================
           void *pixels;
           int pitch;
@@ -471,6 +643,27 @@ LCD::LCD() {
           ImGui_ImplSDLRenderer2_NewFrame();
           ImGui_ImplSDL2_NewFrame();
           ImGui::NewFrame();
+          if (compactUi) {
+            // Phone-style UI: only the calculator, scaled to the window.
+            const ImGuiViewport *vp = ImGui::GetMainViewport();
+            ImGui::SetNextWindowPos(vp->WorkPos);
+            ImGui::SetNextWindowSize(vp->WorkSize);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+            ImGui::Begin("PrimU", nullptr,
+                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                             ImGuiWindowFlags_NoSavedSettings |
+                             ImGuiWindowFlags_NoBringToFrontOnFocus);
+            bool have_img = srf && txt;
+            float fw = have_img ? (float)srf->w : 320.0f;
+            float fh = have_img ? (float)srf->h : 620.0f;
+            float sc = std::min(vp->WorkSize.x / fw, vp->WorkSize.y / fh);
+            ImGui::SetWindowFontScale(sc > 1.0f ? sc * 0.8f : 1.0f);
+            ImGui::SetCursorPos(ImVec2((vp->WorkSize.x - fw * sc) / 2,
+                                       (vp->WorkSize.y - fh * sc) / 2));
+            drawCalc(sc);
+            ImGui::End();
+            ImGui::PopStyleVar();
+          } else {
           ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(),
                                        ImGuiDockNodeFlags_PassthruCentralNode);
           ImGui::SetNextWindowDockID(
@@ -500,75 +693,7 @@ LCD::LCD() {
           if (ImGui::Button("Toggle Timer"))
             timer_running = !timer_running;
           ImGui::Text("Memory: %d bytes", sMemoryManager->HeapAllocCount.load());
-          static bool keystat[256]{};
-          static bool show_img = true;
-          if (srf && txt) {
-            auto w = srf->w, h = srf->h;
-            auto bias = ImGui::GetCursorPos();
-            if (show_img)
-              ImGui::Image((void *)txt, ImVec2(w, h));
-            auto bias2 = ImGui::GetCursorPos();
-            int i = 0;
-            for (auto b : mapping) {
-              ImVec2 pos = ImVec2(b.x / 100.0f * w, b.y / 100.0f * h);
-              ImVec2 sz = ImVec2(b.width / 100.0f * w, b.height / 100.0f * h);
-              ImGui::SetCursorPos({bias.x + pos.x, bias.y + pos.y});
-              if (show_img)
-                ImGui::InvisibleButton(b.name, sz);
-              else
-                ImGui::Button(b.name, sz);
-
-              if (keystat[i] ^ ImGui::IsItemActive()) {
-                keystat[i] = !keystat[i];
-                UIMultipressEvent uimp;
-                uimp.key_code0 = b.deviceKeyCode;
-                uimp.status =
-                    keystat[i] ? UI_EVENT_TYPE_KEY : UI_EVENT_TYPE_KEY_UP;
-                EnqueueEvent(uimp);
-              }
-              ++i;
-            }
-            ImGui::SetCursorPos(bias);
-            ImVec2 lcd_pos = ImGui::GetCursorScreenPos();
-            ImGui::Image((void *)(intptr_t)lcd_texture, ImVec2(320, 240));
-
-            bool is_hovered = ImGui::IsItemHovered();
-            static bool is_dragging = false;
-
-            // 处理触控事件，与 Win32 的 WM_LBUTTONDOWN/UP/MOVE 保持一致行为
-            if (is_hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-              is_dragging = true;
-              ImVec2 mouse_pos = ImGui::GetMousePos();
-              TouchUpdate((uint16_t)(mouse_pos.x - lcd_pos.x),
-                          (uint16_t)(mouse_pos.y - lcd_pos.y), 0,
-                          UI_EVENT_TYPE_TOUCH_BEGIN);
-            }
-            if (is_dragging) {
-              ImVec2 mouse_pos = ImGui::GetMousePos();
-              int tx = (int)(mouse_pos.x - lcd_pos.x);
-              int ty = (int)(mouse_pos.y - lcd_pos.y);
-              // 限制坐标在 0~319, 0~239 范围内
-              if (tx < 0)
-                tx = 0;
-              if (tx >= 320)
-                tx = 319;
-              if (ty < 0)
-                ty = 0;
-              if (ty >= 240)
-                ty = 239;
-
-              if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-                is_dragging = false;
-                TouchUpdate((uint16_t)tx, (uint16_t)ty, 0,
-                            UI_EVENT_TYPE_TOUCH_END);
-              } else if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
-                TouchUpdate((uint16_t)tx, (uint16_t)ty, 0,
-                            UI_EVENT_TYPE_TOUCH_MOVE);
-              }
-            }
-            ImGui::SetCursorPos(bias2);
-            ImGui::Checkbox("Show Image", &show_img);
-          }
+          drawCalc(1.0f);
           ImGui::End();
           // ===== Desktop Component Explorer =====
           {
@@ -997,17 +1122,32 @@ LCD::LCD() {
             }
             ImGui::End();
           }
+          } // !compactUi
           ImGui::EndFrame();
           ImGui::Render();
           ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData());
           SDL_RenderPresent(renderer);
+          PERF_COUNT(lcdFrames);
         } else {
+          lastInputTick = SDL_GetTicks();
+          if ((event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) &&
+              !event.key.repeat) {
+            int dev = SdlKeyToDevice(event.key.keysym.sym);
+            if (dev >= 0) {
+              UIMultipressEvent uimp{};
+              uimp.key_code0 = dev;
+              uimp.status = event.type == SDL_KEYDOWN ? UI_EVENT_TYPE_KEY
+                                                      : UI_EVENT_TYPE_KEY_UP;
+              EnqueueEvent(uimp);
+            }
+          }
           ImGui_ImplSDL2_ProcessEvent(&event);
         }
       }
     }).detach();
   }
 
+#ifdef _WIN32
   // Wait for the window to be created by the new thread
   HWND hwnd = nullptr;
   while (hwnd == nullptr) {
@@ -1018,10 +1158,12 @@ LCD::LCD() {
       hwnd = it->second.windowHandle;
     }
   }
+#endif
 }
 
 // The destructor now safely closes the window and joins the thread.
 LCD::~LCD() {
+#ifdef _WIN32
   std::thread deadThread;
   HWND hwndToClose = nullptr;
 
@@ -1050,7 +1192,10 @@ LCD::~LCD() {
   if (deadThread.joinable()) {
     deadThread.join();
   }
+#endif
 }
+
+#ifdef _WIN32
 
 // --- Window Thread and Procedure Functions ---
 
@@ -1322,3 +1467,4 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
   return DefWindowProc(hwnd, msg, wParam, lParam);
 }
+#endif // _WIN32

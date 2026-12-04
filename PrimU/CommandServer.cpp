@@ -14,10 +14,8 @@
 #include <sstream>
 #include <chrono>
 
-#include <WinSock2.h>
-#include <WS2tcpip.h>
+#include "NetCompat.h"
 
-#pragma comment(lib, "Ws2_32.lib")
 
 namespace CommandServer {
     static std::atomic<bool> g_running{false};
@@ -198,8 +196,8 @@ namespace CommandServer {
         }
 
         // Allow reusing port
-        char opt = 1;
-        setsockopt(g_listenSocket, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+        int opt = 1;
+        setsockopt(g_listenSocket, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
 
         sockaddr_in serverAddr{};
         serverAddr.sin_family = AF_INET;

@@ -1,4 +1,5 @@
 #include "InterruptController.h"
+#include "Perf.h"
 #include "Thread.h"
 #include "executor.h"
 #include <cstdio>
@@ -122,6 +123,7 @@ void InterruptController::IsrDispatchLoop() {
 
     // Execute the guest ISR on the dedicated virtual thread's uc_engine.
     // The ISR receives the IRQ number in R0 (per ARM convention).
+    PERF_COUNT(irqCount);
     _isrThread->ExecuteCustomCode(isrPtr, irq);
 
     // printf("[INTC] ISR 0x%08X for IRQ %u returned.\n", isrPtr, irq);

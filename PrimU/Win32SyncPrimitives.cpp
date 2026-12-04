@@ -1,3 +1,4 @@
+#ifdef _WIN32
 #include "Win32SyncPrimitives.h"
 #include <windows.h>
 
@@ -73,3 +74,5 @@ ICriticalSection* Win32SyncFactory::CreateCriticalSectionObject() {
 void Win32SyncFactory::SleepMillis(uint32_t ms) { Sleep(ms); }
 
 void Win32SyncFactory::YieldThread() { SwitchToThread(); }
+
+#endif // _WIN32

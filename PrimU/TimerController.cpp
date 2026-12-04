@@ -1,8 +1,10 @@
 #include "TimerController.h"
 #include "InterruptController.h"
 #include "MemoryManager.h"
+#include "NativeShim.h"
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 
 
 TimerController* TimerController::_instance = nullptr;
@@ -21,9 +23,39 @@ static void timer_mmio_write(uc_engine* uc, uc_mem_type type, uint64_t address,
 }
 
 void TimerController::RegisterHook(uc_engine* uc) {
+	{
+		std::lock_guard<std::mutex> lk(_mutex);
+		if (!_modeChosen) {
+			_modeChosen = true;
+			const char* env = std::getenv("PRIMU_TIMER_POLL");
+			// The native backend has no MMIO hooks, so it always polls.
+			if (NativeShim::Enabled() || (env && env[0] && env[0] != '0')) {
+				printf("[TIMER] TCON polling enabled (no MMIO write hook)\n");
+				_polling.store(true);
+				_pollThread = std::thread(&TimerController::PollThreadFunc, this);
+			}
+		}
+	}
+	if (_polling.load() || !uc)
+		return;
 	uc_hook h;
 	uc_hook_add(uc, &h, UC_HOOK_MEM_WRITE, (void*)timer_mmio_write, nullptr,
 		BASE, BASE + 0x44);
+}
+
+void TimerController::PollThreadFunc() {
+	// OnTconWrite only acts on start-bit transitions, so sampling TCON is
+	// enough. A stop+start within one poll period is missed, which a 250us
+	// period makes unlikely; guests poll TCNTO for that kind of timing anyway.
+	uint32_t last = ReadReg(TCON);
+	while (_polling.load()) {
+		std::this_thread::sleep_for(std::chrono::microseconds(250));
+		uint32_t cur = ReadReg(TCON);
+		if (cur != last) {
+			last = cur;
+			OnTconWrite(cur);
+		}
+	}
 }
 
 // ── Register access helpers ──
@@ -178,6 +210,9 @@ void TimerController::TimerThreadFunc(int idx) {
 // ── Shutdown ──
 
 void TimerController::Stop() {
+	_polling.store(false);
+	if (_pollThread.joinable())
+		_pollThread.join();
 	for (int i = 0; i < 5; i++) {
 		_timers[i].running.store(false);
 	}

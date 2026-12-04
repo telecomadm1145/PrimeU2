@@ -7,6 +7,7 @@
 
 #include "MemoryBlock.h"
 #include "executor.h"
+#include "NativeShim.h"
 
 // 定义堆分配前后缀的 "cookie" 或 "canary"
 // 用于检测缓冲区溢出/下溢
@@ -26,16 +27,18 @@ MemoryManager::MemoryManager()
 	uint32_t pageCount = (size + PAGE_SIZE - 1) / PAGE_SIZE;
 	size_t pageAlignedSize = pageCount * PAGE_SIZE;
 
-	RealPtr realMemory = reinterpret_cast<RealPtr>(calloc(pageCount, PAGE_SIZE));
+	RealPtr realMemory = NativeShim::Enabled()
+		? reinterpret_cast<RealPtr>(NativeShim::MapFixed(MEM_DYNAMIC_HEAP_BASE, pageAlignedSize))
+		: reinterpret_cast<RealPtr>(calloc(pageCount, PAGE_SIZE));
 	if (realMemory == nullptr) {
-		fprintf(stderr, "FATAL: calloc for dynamic heap failed\n");
+		fprintf(stderr, "FATAL: allocation for dynamic heap failed\n");
 		abort();
 	}
 	//auto ptr = malloc(0x4000);
 	//memset(ptr, 0, 0x4000);
 	//uc_mem_map_ptr(sExecutor->GetUcInstance(), 0, 0x4000, 3, ptr);
 
-	auto err = uc_mem_map_ptr(
+	auto err = NativeShim::Enabled() ? UC_ERR_OK : uc_mem_map_ptr(
 		sExecutor->GetUcInstance(),
 		MEM_DYNAMIC_HEAP_BASE,
 		pageAlignedSize,
@@ -65,8 +68,12 @@ MemoryManager::~MemoryManager()
 {
 	// 释放所有映射（包括动态堆）
 	for (auto block : _blocks) {
-		uc_mem_unmap(sExecutor->GetUcInstance(), block->GetVAddr(), block->GetSize());
-		free(block->GetRAddr());
+		if (NativeShim::Enabled()) {
+			NativeShim::Unmap(block->GetVAddr(), block->GetSize());
+		} else {
+			uc_mem_unmap(sExecutor->GetUcInstance(), block->GetVAddr(), block->GetSize());
+			free(block->GetRAddr());
+		}
 		delete block;
 	}
 	_blocks.clear();
@@ -83,7 +90,7 @@ bool MemoryManager::OverlapsAnyMappedBlock(VirtPtr addr, size_t size) const
 	}
 	return false;
 }
-__declspec(noinline)
+PRIMU_NOINLINE
 ErrorCode MemoryManager::StaticAlloc(VirtPtr addr, size_t size, MemoryBlock** memoryBlock, int prot)
 {
 	if (size == 0) {
@@ -99,6 +106,17 @@ ErrorCode MemoryManager::StaticAlloc(VirtPtr addr, size_t size, MemoryBlock** me
 	// 页对齐映射
 	uint32_t pageCount = (size + PAGE_SIZE - 1) / PAGE_SIZE;
 	size_t   pageAlignedSize = pageCount * PAGE_SIZE;
+
+	if (NativeShim::Enabled()) {
+		RealPtr realMemory = reinterpret_cast<RealPtr>(NativeShim::MapFixed(addr, pageAlignedSize));
+		if (!realMemory)
+			return ERROR_MEM_ALLOC_FAIL;
+		MemoryBlock* newBlock = new MemoryBlock(addr, realMemory, pageCount);
+		newBlock->VirtualAlloc(pageAlignedSize);
+		_blocks.insert(newBlock);
+		if (memoryBlock) *memoryBlock = newBlock;
+		return ERROR_OK;
+	}
 
 	RealPtr realMemory = reinterpret_cast<RealPtr>(calloc(pageCount, PAGE_SIZE));
 	if (!realMemory) {
@@ -129,10 +147,14 @@ ErrorCode MemoryManager::StaticFree(VirtPtr addr)
 			if (block == _dynamicHeapBlock) {
 				return ERROR_MEM_STATIC_NOT_FREEABLE;
 			}
-			if (uc_mem_unmap(sExecutor->GetUcInstance(), addr, block->GetSize()) != UC_ERR_OK) {
-				return ERROR_UC_UNMAP;
+			if (NativeShim::Enabled()) {
+				NativeShim::Unmap(addr, block->GetSize());
+			} else {
+				if (uc_mem_unmap(sExecutor->GetUcInstance(), addr, block->GetSize()) != UC_ERR_OK) {
+					return ERROR_UC_UNMAP;
+				}
+				free(block->GetRAddr());
 			}
-			free(block->GetRAddr());
 			delete block;
 			_blocks.erase(it);
 			return ERROR_OK;

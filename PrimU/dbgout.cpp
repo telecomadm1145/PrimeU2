@@ -22,7 +22,7 @@ uint32_t dbgMsg(SystemServiceArguments* args)
     char* fmt = __GET(char*, args->r0);
 
     if (fmt != nullptr)
-        ee_vsprintf(fmt, reinterpret_cast<va_list>(stack_ptr - 0xC));
+        ee_vsprintf(fmt, GuestVaList{stack_ptr - 0xC});
 
     //ee_vsprintf(progmem->get_data(), fmt, )
 

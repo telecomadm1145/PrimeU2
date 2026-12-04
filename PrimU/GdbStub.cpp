@@ -9,12 +9,7 @@
 #include <cstdint>
 #include <cstring>
 
-#ifndef _WIN32
-#error "Windows only"
-#endif
-#include <WinSock2.h>
-#include <WS2tcpip.h>
-#pragma comment(lib, "Ws2_32.lib")
+#include "NetCompat.h"
 
 GdbStub* GdbStub::_instance = nullptr;
 GdbStub* GdbStub::GetInstance() {
@@ -79,7 +74,7 @@ uc_engine* GdbStub::GetSelectedEngine() const {
 void GdbStub::StopAllEngines() {
 	std::lock_guard<std::mutex> lk(_threadsMutex);
 	for (auto& [id, t] : _registeredThreads)
-		if (t && t->engine()) uc_emu_stop(t->engine());
+		if (t && t->engine()) t->Kick();
 }
 
 //  Breakpoint hook per-address 

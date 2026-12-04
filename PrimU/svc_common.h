@@ -35,7 +35,7 @@ void init();
 
 // 核心映射
 std::string toHost(const char *vmPath);
-std::wstring toHostW(const wchar_t *vmPath);
+std::wstring toHostW(const gwchar *vmPath); // vmPath: guest UTF-16
 std::string toVM(const char *hostPath);
 
 // 目录与驱动器操作
@@ -51,6 +51,13 @@ bool isDriveAvailable(char drive);
 
 // 字符串工具
 std::string normalize_slashes(std::string s);
+/// Internal host paths use '\\' (the Windows form). On other hosts this turns
+/// one into a real path: '/' separators, and each component matched
+/// case-insensitively against what exists on disk (the guest's file system is
+/// case-insensitive). Identity on Windows.
+std::string native(const std::string &hostPath);
+/// Join a host directory and a file name with the native separator.
+std::string joinHost(const std::string &dir, const std::string &name);
 std::string wstr_to_utf8(const std::wstring &w);
 std::wstring utf8_to_wstr(const std::string &s);
 
@@ -66,7 +73,7 @@ public:
 
   // 打开文件，返回句柄 (0 = 失败)
   uint32_t open(const char *vmPath, const char *mode);
-  uint32_t openW(const wchar_t *vmPath, const wchar_t *mode);
+  uint32_t openW(const gwchar *vmPath, const gwchar *mode);
 
   // 关闭句柄，返回 1 成功 / 0 失败
   uint32_t close(uint32_t handle);
@@ -94,7 +101,7 @@ public:
 
   // POSIX 低级文件描述符 I/O
   int posixOpen(const char *vmPath, int oflag, int pmode);
-  int posixOpenW(const wchar_t *vmPath, int oflag, int pmode);
+  int posixOpenW(const gwchar *vmPath, int oflag, int pmode);
   int posixClose(int fd);
   int posixCommit(int fd);
   int posixDup(int fd);

@@ -1,0 +1,106 @@
+name: build
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libsdl2-dev libcapstone-dev libunicorn-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build
+      - name: Smoke test (no firmware, headless)
+        run: |
+          mkdir -p smoke && cd smoke
+          cp ../build/syscalls_sdk.json .
+          SDL_VIDEODRIVER=dummy timeout 10 ../build/PrimU | tee out.txt || true
+          grep -q "Loaded .* SVC names" out.txt
+
+  linux-armhf:
+    # Cross-compiled ARM32 build; its default backend runs the firmware
+    # natively. The smoke test runs it under qemu-user.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cross toolchain and armhf libraries
+        run: |
+          sudo dpkg --add-architecture armhf
+          sudo sed -i '/^Types: deb/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
+          printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates\nComponents: main universe\nArchitectures: armhf\n' | sudo tee /etc/apt/sources.list.d/armhf.sources
+          sudo apt-get update
+          sudo apt-get install -y ninja-build g++-arm-linux-gnueabihf qemu-user \
+            libsdl2-dev:armhf libcapstone-dev:armhf libunicorn-dev:armhf
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=cmake/armhf-linux.cmake
+      - name: Build
+        run: cmake --build build
+      - name: Smoke test (qemu-arm, no firmware, headless)
+        run: |
+          mkdir -p smoke && cd smoke
+          cp ../build/syscalls_sdk.json .
+          SDL_VIDEODRIVER=dummy timeout 20 qemu-arm -L /usr/arm-linux-gnueabihf ../build/PrimU | tee out.txt || true
+          grep -q "Loaded .* SVC names" out.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PrimU-linux-armhf
+          path: |
+            build/PrimU
+            build/syscalls_sdk.json
+
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - name: Install NDK
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" > /dev/null
+      - name: Fetch native dependencies
+        run: android/fetch-deps.sh
+      - name: Build APK
+        working-directory: android
+        # Maven Central sometimes answers 429 to CI runners; retry.
+        run: |
+          for i in 1 2 3; do
+            ./gradlew --no-daemon assembleRelease && exit 0
+            sleep $((i * 30))
+          done
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PrimU-android
+          path: android/app/build/outputs/apk/release/*.apk
+
+  windows:
+    runs-on: windows-2022
+    env:
+      VCPKG_DEFAULT_TRIPLET: x64-windows
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SDL2 (vcpkg)
+        run: vcpkg install sdl2:x64-windows
+      - name: Configure
+        run: >
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+      - name: Build
+        run: cmake --build build --config Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PrimU-windows-x64
+          path: |
+            build/Release/*.exe
+            build/Release/*.dll
+            build/syscalls_sdk.json

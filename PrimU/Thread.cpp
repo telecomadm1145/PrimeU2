@@ -2,6 +2,8 @@
 #include "GdbStub.h"
 #include "MemoryManager.h"
 #include "ThreadHandler.h"
+#include "Perf.h"
+#include "NativeShim.h"
 
 int Thread::GenerateUniqueId() {
   static std::atomic<int> currentInt = -1;
@@ -11,16 +13,21 @@ int Thread::GenerateUniqueId() {
 Thread::Thread(VirtPtr start, uint32_t arg, uint8_t priority, size_t stackSize,
                bool deferStart)
     : _priority(priority), _id(GenerateUniqueId()), _startPc(start),
-      _startArg(arg), _stopRequested(deferStart), _suspended(deferStart) {
+      _startArg(arg), _suspended(deferStart) {
 
   if (stackSize != 0)
     _stackSize = stackSize;
 
+  // Natively, HLE handlers run on the guest stack, so give it room.
+  if (NativeShim::Enabled() && _stackSize < 0x80000)
+    _stackSize = 0x80000;
   sMemoryManager->DyanmicAlloc(&_stackAddr, _stackSize);
   _startSp = sMemoryManager->GetAllocSize(_stackAddr) + _stackAddr;
   printf("Thread [%i] -> %08X stack starts at %08X and ends at %08X\n", _id,
          start, _startSp, _stackAddr);
 
+  if (NativeShim::Enabled())
+    return;
   // Initialize the thread's own Unicorn engine instance
   uc_err err = uc_open(UC_ARCH_ARM, UC_MODE_THUMB, &_uc);
   if (err != UC_ERR_OK) {
@@ -47,11 +54,34 @@ Thread::~Thread() {
   }
 }
 
-void Thread::BlockHookCallback(uc_engine *uc, uint64_t, uint32_t, void *user) {
-  auto *self = static_cast<Thread *>(user);
-  if (self && self->_stopRequested.load(std::memory_order_acquire)) {
-    uc_emu_stop(uc);
+void Thread::Kick() {
+  if (NativeShim::Enabled()) {
+    NativeShim::Kick(this);
+    return;
   }
+  if (!_uc)
+    return;
+  // From inside this thread's own hook (e.g. an SVC suspending itself) the
+  // engine is running, so a single uc_emu_stop always takes effect.
+  if (currentThread == this) {
+    uc_emu_stop(_uc);
+    return;
+  }
+  _kickPending.store(true, std::memory_order_release);
+  // uc_emu_stop is a no-op while the engine is not (yet) running, and
+  // uc_emu_start clears any earlier stop request. So keep stopping until the
+  // run loop has consumed the kick (cleared _kickPending) or is outside
+  // uc_emu_start (it then consumes the kick before the next start). The race
+  // window is a few microseconds; the 2 ms cap only guards against bugs.
+  auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
+  do {
+    uc_emu_stop(_uc);
+    if (!_kickPending.load(std::memory_order_acquire) ||
+        !_inEmu.load(std::memory_order_acquire))
+      return;
+    std::this_thread::yield();
+  } while (std::chrono::steady_clock::now() < deadline);
 }
 
 bool Thread::MapSharedMemoryToLocalEngine() {
@@ -77,7 +107,6 @@ bool Thread::Suspend() {
     if (_terminated)
       return false;
     _suspended = true;
-    _stopRequested.store(true, std::memory_order_release);
     VirtPtr desc = _guestDesc.load(std::memory_order_acquire);
     if (desc) {
       auto *real = reinterpret_cast<uint8_t *>(sMemoryManager->GetRealAddr(desc));
@@ -89,7 +118,7 @@ bool Thread::Suspend() {
     ucToStop = _uc;
   }
   if (ucToStop) {
-    uc_emu_stop(ucToStop);
+    Kick();
   }
   return true;
 }
@@ -102,7 +131,6 @@ bool Thread::Resume() {
       return false;
     if (_suspended) {
       _suspended = false;
-      _stopRequested.store(false, std::memory_order_release);
       VirtPtr desc = _guestDesc.load(std::memory_order_acquire);
       if (desc) {
         auto *real =
@@ -133,7 +161,6 @@ bool Thread::WakeUp() {
         _wakeRequested = true;
       }
       _suspended = false;
-      _stopRequested.store(false, std::memory_order_release);
       VirtPtr desc = _guestDesc.load(std::memory_order_acquire);
       if (desc) {
         auto *real =
@@ -160,7 +187,6 @@ void Thread::Terminate(int32_t exitCode) {
     _terminated = true;
     _suspended = false;
     _wakeRequested = true;
-    _stopRequested.store(true, std::memory_order_release);
     VirtPtr desc = _guestDesc.load(std::memory_order_acquire);
     if (desc) {
       auto *real = reinterpret_cast<uint8_t *>(sMemoryManager->GetRealAddr(desc));
@@ -174,7 +200,7 @@ void Thread::Terminate(int32_t exitCode) {
   }
   _stateCv.notify_all();
   if (ucToStop) {
-    uc_emu_stop(ucToStop);
+    Kick();
   }
 }
 
@@ -208,9 +234,39 @@ uint32_t Thread::GetLastError() const {
   return _lastError.load(std::memory_order_acquire);
 }
 
+bool Thread::WaitWhileSuspended() {
+  std::unique_lock<std::mutex> lk(_stateMutex);
+  _stateCv.wait(lk, [this] { return !_suspended || _terminated; });
+  return !_terminated;
+}
+
+void Thread::NativeThreadProc() {
+  if (!WaitWhileSuspended()) {
+    currentThread = nullptr;
+    return;
+  }
+  bool aborted = false;
+  uint32_t r0 = NativeShim::CallGuest(_startPc, _startSp, _startArg, 0, 0, 0,
+                                      &aborted);
+  if (!aborted)
+    Terminate(static_cast<int32_t>(r0));
+  {
+    std::lock_guard<std::mutex> lk(_stateMutex);
+    _terminated = true;
+    _suspended = false;
+  }
+  _stateCv.notify_all();
+  currentThread = nullptr;
+  printf("Emulated Thread %d exited.\n", _id);
+}
+
 void Thread::ThreadProc() {
   printf("Starting native thread for emulated Thread %d\n", _id);
   currentThread = this;
+  if (NativeShim::Enabled()) {
+    NativeThreadProc();
+    return;
+  }
   if (!MapSharedMemoryToLocalEngine()) {
     printf("Thread %d shutting down due to memory mapping failure.\n", _id);
     {
@@ -230,8 +286,6 @@ void Thread::ThreadProc() {
   uc_reg_write(_uc, UC_ARM_REG_PC, &_startPc);
 
   sExecutor->RegisterHooksForEngine(_uc);
-  uc_hook_add(_uc, &_blockHook, UC_HOOK_BLOCK, (void *)BlockHookCallback, this,
-              1, 0);
 
   // Register this thread with the GDB stub
   sGdbStub->RegisterThread(this);
@@ -251,7 +305,6 @@ void Thread::ThreadProc() {
       _stateCv.wait(lk, [this] { return !_suspended || _terminated; });
       if (_terminated)
         break;
-      _stopRequested.store(false, std::memory_order_release);
     }
 
     // GDB: block if all-stopped; returns count (0=run, 1=step, -1=exit)
@@ -267,7 +320,14 @@ void Thread::ThreadProc() {
         break;
       if (_suspended)
         continue;
-      _stopRequested.store(false, std::memory_order_release);
+      // Set under _stateMutex: a Kick() issued after Suspend()/Terminate()
+      // changed state either sees _inEmu == false (and we re-check state on
+      // the next iteration) or keeps stopping us until we consume it.
+      _inEmu.store(true, std::memory_order_release);
+    }
+    if (_kickPending.exchange(false, std::memory_order_acq_rel)) {
+      _inEmu.store(false, std::memory_order_release);
+      continue;
     }
 
     VirtPtr runPc = pc;
@@ -281,6 +341,9 @@ void Thread::ThreadProc() {
 
     g_gdbBpHit = false;
     uc_err err = uc_emu_start(_uc, runPc, 0, 0, (uint32_t)emuCount);
+    _kickPending.store(false, std::memory_order_release);
+    _inEmu.store(false, std::memory_order_release);
+    PERF_COUNT(emuStarts);
 
     if (IsTerminated())
       break;
@@ -330,10 +393,6 @@ void Thread::ThreadProc() {
     }
   }
 
-  if (_blockHook) {
-    uc_hook_del(_uc, _blockHook);
-    _blockHook = 0;
-  }
   {
     std::lock_guard<std::mutex> lk(_stateMutex);
     _terminated = true;
@@ -361,9 +420,11 @@ void Thread::Sleep(uint32_t time) {
       *reinterpret_cast<uint16_t *>(real + 0x1E) = static_cast<uint16_t>(time);
     }
   }
-  _stateCv.wait_for(lk, std::chrono::milliseconds(time), [this] {
-    return _wakeRequested || _terminated;
-  });
+  auto woken = [this] { return _wakeRequested || _terminated; };
+  if (time == 0xFFFFFFFFu)
+    _stateCv.wait(lk, woken);
+  else
+    _stateCv.wait_for(lk, std::chrono::milliseconds(time), woken);
   _sleeping = false;
   _wakeRequested = false;
   if (desc) {
@@ -374,11 +435,15 @@ void Thread::Sleep(uint32_t time) {
   }
 }
 
-void Thread::ExecuteCustomCode(VirtPtr pc, Arg a, Arg b, Arg c, Arg d) {
+uint32_t Thread::ExecuteCustomCode(VirtPtr pc, Arg a, Arg b, Arg c, Arg d) {
+  if (NativeShim::Enabled()) {
+    return NativeShim::CallGuest(pc, _startSp, a.value_or(0), b.value_or(0),
+                                 c.value_or(0), d.value_or(0));
+  }
   if (!inited) {
     if (!MapSharedMemoryToLocalEngine()) {
       printf("Thread %d shutting down due to memory mapping failure.\n", _id);
-      return;
+      return 0;
     }
     sExecutor->RegisterHooksForEngine(_uc);
     inited = true;
@@ -454,4 +519,7 @@ void Thread::ExecuteCustomCode(VirtPtr pc, Arg a, Arg b, Arg c, Arg d) {
       break;
     }
   }
+  uint32_t r0 = 0;
+  uc_reg_read(_uc, UC_ARM_REG_R0, &r0);
+  return r0;
 }
