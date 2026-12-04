@@ -64,13 +64,20 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+          cache: gradle
       - name: Install NDK
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" > /dev/null
       - name: Fetch native dependencies
         run: android/fetch-deps.sh
       - name: Build APK
         working-directory: android
-        run: ./gradlew --no-daemon assembleRelease
+        # Maven Central sometimes answers 429 to CI runners; retry.
+        run: |
+          for i in 1 2 3; do
+            ./gradlew --no-daemon assembleRelease && exit 0
+            sleep $((i * 30))
+          done
+          exit 1
       - uses: actions/upload-artifact@v4
         with:
           name: PrimU-android
