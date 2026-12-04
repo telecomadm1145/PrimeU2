@@ -505,6 +505,14 @@ LCD::LCD() {
         if (f)
           *f = d;
       };
+      // Redraw only when something changed: the LCD contents, host input
+      // within the last second, or every 250 ms so the debug panels still
+      // refresh. A full ImGui frame at 60 Hz costs about a core with
+      // software GL even when the calculator screen is static.
+      std::vector<uint8_t> lastLcd(320 * 240 * 4);
+      bool haveLastLcd = false;
+      uint32_t lastInputTick = SDL_GetTicks();
+      uint32_t lastDrawTick = 0;
       while (1) {
         SDL_Event event{};
         busy = false;
@@ -514,6 +522,18 @@ LCD::LCD() {
           continue;
         busy = true;
         if (event.type == frame_event) {
+          uint32_t now = SDL_GetTicks();
+          bool lcdChanged =
+              !haveLastLcd ||
+              std::memcmp(lastLcd.data(), this->buffer, lastLcd.size()) != 0;
+          if (!lcdChanged && now - lastInputTick > 1000 &&
+              now - lastDrawTick < 250)
+            continue;
+          if (lcdChanged) {
+            std::memcpy(lastLcd.data(), this->buffer, lastLcd.size());
+            haveLastLcd = true;
+          }
+          lastDrawTick = now;
           // ================= 新增：每帧更新 LCD 纹理 =================
           void *pixels;
           int pitch;
@@ -1075,6 +1095,7 @@ LCD::LCD() {
           SDL_RenderPresent(renderer);
           PERF_COUNT(lcdFrames);
         } else {
+          lastInputTick = SDL_GetTicks();
           if ((event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) &&
               !event.key.repeat) {
             int dev = SdlKeyToDevice(event.key.keysym.sym);
