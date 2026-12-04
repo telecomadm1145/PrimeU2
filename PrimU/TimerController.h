@@ -99,6 +99,15 @@ private:
   uint32_t _lastTcon = 0;
   std::mutex _mutex;
 
+  // TCON polling (PRIMU_TIMER_POLL=1): watches TCON from a host thread
+  // instead of a UC_HOOK_MEM_WRITE. In Unicorn 1.x any MEM_WRITE hook, even
+  // one limited to a small range, makes every guest store take the slow
+  // path, so the hook costs far more than the 0x44 bytes it covers.
+  void PollThreadFunc();
+  std::thread _pollThread;
+  std::atomic<bool> _polling{false};
+  bool _modeChosen = false;
+
   static constexpr TimerBits _bits[5] = {
       {0, 1, 3},    // Timer0
       {8, 9, 11},   // Timer1
