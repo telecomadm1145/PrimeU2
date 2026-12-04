@@ -40,7 +40,8 @@ if(WIN32)
     ${CMAKE_SOURCE_DIR}/lib/unicorn.lib
     ${CMAKE_SOURCE_DIR}/lib/capstone.lib
     ws2_32)
-  target_compile_definitions(PrimU PRIVATE WIN32 _CONSOLE _CRT_SECURE_NO_WARNINGS
+  target_compile_definitions(PrimU PRIVATE WIN32 _CONSOLE UNICODE _UNICODE
+    _CRT_SECURE_NO_WARNINGS
     NOMINMAX)
   if(MSVC)
     target_compile_options(PrimU PRIVATE /utf-8 /MP)
