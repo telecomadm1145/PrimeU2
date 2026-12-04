@@ -1,6 +1,7 @@
 // LCD.cpp
 // --- Include your project header ---
 #include "LCD.h"
+#include "Perf.h"
 #include "svclogwin.h"
 #include "ui.h"
 
@@ -1001,6 +1002,7 @@ LCD::LCD() {
           ImGui::Render();
           ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData());
           SDL_RenderPresent(renderer);
+          PERF_COUNT(lcdFrames);
         } else {
           ImGui_ImplSDL2_ProcessEvent(&event);
         }

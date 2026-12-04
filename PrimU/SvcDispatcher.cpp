@@ -7,6 +7,7 @@
 #include "interrupts.h"
 #include "log.h"
 #include "svclogwin.h"
+#include "Perf.h"
 
 #include <cstdio>
 
@@ -46,7 +47,18 @@ static void svc_hook(uc_engine* uc, uint64_t address, uint32_t size,
 		uc_reg_write(uc, UC_ARM_REG_PC, &lr);
 		return;
 	}
-	uint32_t return_value = f ? f(&args2) : 0;
+	PERF_COUNT(svcCount);
+	uint32_t return_value;
+	if (perf::g_enabled) {
+		auto t0 = perf::Now();
+		return_value = f ? f(&args2) : 0;
+		perf::g.svcNanos.fetch_add(
+			(uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+				perf::Now() - t0).count(),
+			std::memory_order_relaxed);
+	} else {
+		return_value = f ? f(&args2) : 0;
+	}
 	if (!f) {
 		const char* name = SVCNameRegistry::Instance().Lookup(SVC);
 		printf("Unimplemented SVC: %x(%s) at PC: %08X\n", SVC, name ? name : "unknown", lr - 4);

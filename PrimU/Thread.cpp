@@ -2,6 +2,7 @@
 #include "GdbStub.h"
 #include "MemoryManager.h"
 #include "ThreadHandler.h"
+#include "Perf.h"
 
 int Thread::GenerateUniqueId() {
   static std::atomic<int> currentInt = -1;
@@ -11,7 +12,7 @@ int Thread::GenerateUniqueId() {
 Thread::Thread(VirtPtr start, uint32_t arg, uint8_t priority, size_t stackSize,
                bool deferStart)
     : _priority(priority), _id(GenerateUniqueId()), _startPc(start),
-      _startArg(arg), _stopRequested(deferStart), _suspended(deferStart) {
+      _startArg(arg), _suspended(deferStart) {
 
   if (stackSize != 0)
     _stackSize = stackSize;
@@ -47,11 +48,30 @@ Thread::~Thread() {
   }
 }
 
-void Thread::BlockHookCallback(uc_engine *uc, uint64_t, uint32_t, void *user) {
-  auto *self = static_cast<Thread *>(user);
-  if (self && self->_stopRequested.load(std::memory_order_acquire)) {
-    uc_emu_stop(uc);
+void Thread::Kick() {
+  if (!_uc)
+    return;
+  // From inside this thread's own hook (e.g. an SVC suspending itself) the
+  // engine is running, so a single uc_emu_stop always takes effect.
+  if (currentThread == this) {
+    uc_emu_stop(_uc);
+    return;
   }
+  _kickPending.store(true, std::memory_order_release);
+  // uc_emu_stop is a no-op while the engine is not (yet) running, and
+  // uc_emu_start clears any earlier stop request. So keep stopping until the
+  // run loop has consumed the kick (cleared _kickPending) or is outside
+  // uc_emu_start (it then consumes the kick before the next start). The race
+  // window is a few microseconds; the 2 ms cap only guards against bugs.
+  auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
+  do {
+    uc_emu_stop(_uc);
+    if (!_kickPending.load(std::memory_order_acquire) ||
+        !_inEmu.load(std::memory_order_acquire))
+      return;
+    std::this_thread::yield();
+  } while (std::chrono::steady_clock::now() < deadline);
 }
 
 bool Thread::MapSharedMemoryToLocalEngine() {
@@ -77,7 +97,6 @@ bool Thread::Suspend() {
     if (_terminated)
       return false;
     _suspended = true;
-    _stopRequested.store(true, std::memory_order_release);
     VirtPtr desc = _guestDesc.load(std::memory_order_acquire);
     if (desc) {
       auto *real = reinterpret_cast<uint8_t *>(sMemoryManager->GetRealAddr(desc));
@@ -89,7 +108,7 @@ bool Thread::Suspend() {
     ucToStop = _uc;
   }
   if (ucToStop) {
-    uc_emu_stop(ucToStop);
+    Kick();
   }
   return true;
 }
@@ -102,7 +121,6 @@ bool Thread::Resume() {
       return false;
     if (_suspended) {
       _suspended = false;
-      _stopRequested.store(false, std::memory_order_release);
       VirtPtr desc = _guestDesc.load(std::memory_order_acquire);
       if (desc) {
         auto *real =
@@ -133,7 +151,6 @@ bool Thread::WakeUp() {
         _wakeRequested = true;
       }
       _suspended = false;
-      _stopRequested.store(false, std::memory_order_release);
       VirtPtr desc = _guestDesc.load(std::memory_order_acquire);
       if (desc) {
         auto *real =
@@ -160,7 +177,6 @@ void Thread::Terminate(int32_t exitCode) {
     _terminated = true;
     _suspended = false;
     _wakeRequested = true;
-    _stopRequested.store(true, std::memory_order_release);
     VirtPtr desc = _guestDesc.load(std::memory_order_acquire);
     if (desc) {
       auto *real = reinterpret_cast<uint8_t *>(sMemoryManager->GetRealAddr(desc));
@@ -174,7 +190,7 @@ void Thread::Terminate(int32_t exitCode) {
   }
   _stateCv.notify_all();
   if (ucToStop) {
-    uc_emu_stop(ucToStop);
+    Kick();
   }
 }
 
@@ -230,8 +246,6 @@ void Thread::ThreadProc() {
   uc_reg_write(_uc, UC_ARM_REG_PC, &_startPc);
 
   sExecutor->RegisterHooksForEngine(_uc);
-  uc_hook_add(_uc, &_blockHook, UC_HOOK_BLOCK, (void *)BlockHookCallback, this,
-              1, 0);
 
   // Register this thread with the GDB stub
   sGdbStub->RegisterThread(this);
@@ -251,7 +265,6 @@ void Thread::ThreadProc() {
       _stateCv.wait(lk, [this] { return !_suspended || _terminated; });
       if (_terminated)
         break;
-      _stopRequested.store(false, std::memory_order_release);
     }
 
     // GDB: block if all-stopped; returns count (0=run, 1=step, -1=exit)
@@ -267,7 +280,14 @@ void Thread::ThreadProc() {
         break;
       if (_suspended)
         continue;
-      _stopRequested.store(false, std::memory_order_release);
+      // Set under _stateMutex: a Kick() issued after Suspend()/Terminate()
+      // changed state either sees _inEmu == false (and we re-check state on
+      // the next iteration) or keeps stopping us until we consume it.
+      _inEmu.store(true, std::memory_order_release);
+    }
+    if (_kickPending.exchange(false, std::memory_order_acq_rel)) {
+      _inEmu.store(false, std::memory_order_release);
+      continue;
     }
 
     VirtPtr runPc = pc;
@@ -281,6 +301,9 @@ void Thread::ThreadProc() {
 
     g_gdbBpHit = false;
     uc_err err = uc_emu_start(_uc, runPc, 0, 0, (uint32_t)emuCount);
+    _kickPending.store(false, std::memory_order_release);
+    _inEmu.store(false, std::memory_order_release);
+    PERF_COUNT(emuStarts);
 
     if (IsTerminated())
       break;
@@ -330,10 +353,6 @@ void Thread::ThreadProc() {
     }
   }
 
-  if (_blockHook) {
-    uc_hook_del(_uc, _blockHook);
-    _blockHook = 0;
-  }
   {
     std::lock_guard<std::mutex> lk(_stateMutex);
     _terminated = true;

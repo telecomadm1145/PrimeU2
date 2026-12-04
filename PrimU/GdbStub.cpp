@@ -79,7 +79,7 @@ uc_engine* GdbStub::GetSelectedEngine() const {
 void GdbStub::StopAllEngines() {
 	std::lock_guard<std::mutex> lk(_threadsMutex);
 	for (auto& [id, t] : _registeredThreads)
-		if (t && t->engine()) uc_emu_stop(t->engine());
+		if (t && t->engine()) t->Kick();
 }
 
 //  Breakpoint hook per-address 

@@ -9,6 +9,7 @@
 #include "Thread.h"
 #include "ThreadHandler.h"
 #include "TimerController.h"
+#include "Perf.h"
 #include "executable.h"
 #include "memory.h"
 
@@ -79,6 +80,8 @@ void Executor::Execute() {
       sGdbStub->Start(gdbPort);
     }
   }
+
+  perf::Init();
 
   // Start the InterruptController's ISR dispatch thread
   sInterruptController->Start();

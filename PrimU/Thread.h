@@ -69,16 +69,19 @@ public:
   /// Each thread gets its own UC Instance pointing to the shared memory blocks.
   uc_engine *engine() const { return _uc; }
 
+  /// Force this thread out of uc_emu_start so its run loop re-checks its
+  /// state (suspend / terminate / GDB halt). Safe to call from any thread.
+  /// Replaces the old per-block UC_HOOK_BLOCK poll, which cost a callback on
+  /// every translated block.
+  void Kick();
+
 private:
   static int GenerateUniqueId();
-  static void BlockHookCallback(uc_engine *uc, uint64_t address, uint32_t size,
-                                void *user);
 
   void ThreadProc();
   bool MapSharedMemoryToLocalEngine();
 
   uc_engine *_uc = nullptr;
-  uc_hook _blockHook = 0;
   std::thread _nativeThread;
 
   bool inited = false;
@@ -94,7 +97,11 @@ private:
 
   std::atomic<uint32_t> _lastError{0};
   std::atomic<VirtPtr> _guestDesc{0};
-  std::atomic<bool> _stopRequested{false};
+  // Kick protocol (see Thread::Kick): _kickPending is set by the kicker and
+  // consumed by the run loop; _inEmu is true from just before uc_emu_start
+  // until it returns.
+  std::atomic<bool> _kickPending{false};
+  std::atomic<bool> _inEmu{false};
 
   mutable std::mutex _stateMutex;
   std::condition_variable _stateCv;
