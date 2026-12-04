@@ -61,8 +61,16 @@ public:
   /// Used by InterruptController to run ISRs, and by other subsystems
   /// that need to invoke guest functions from host context.
   using Arg = std::optional<uint32_t>;
-  void ExecuteCustomCode(VirtPtr pc, Arg a = {}, Arg b = {}, Arg c = {},
-                         Arg d = {});
+  /// Returns the guest's r0 when the code returns.
+  uint32_t ExecuteCustomCode(VirtPtr pc, Arg a = {}, Arg b = {}, Arg c = {},
+                             Arg d = {});
+
+  /// Native backend: block while suspended. Returns false if terminated.
+  bool WaitWhileSuspended();
+  std::thread::native_handle_type NativeHandle() {
+    return _nativeThread.native_handle();
+  }
+  std::atomic<bool> nativeKickPending{false};
 
   int GetId() const { return _id; }
 
@@ -79,6 +87,7 @@ private:
   static int GenerateUniqueId();
 
   void ThreadProc();
+  void NativeThreadProc();
   bool MapSharedMemoryToLocalEngine();
 
   uc_engine *_uc = nullptr;

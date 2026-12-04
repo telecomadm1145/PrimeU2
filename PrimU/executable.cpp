@@ -1,5 +1,6 @@
 ﻿// 在文件顶部添加这些 include
 #include "common.h"
+#include "NativeShim.h"
 #include "MemoryBlock.h"
 #include "MemoryManager.h"
 #include "executable.h"
@@ -79,6 +80,13 @@ ErrorCode Executable::Load()
 						return ERROR_GENERIC;
 					}
 				}
+			}
+
+			for (int i = 0; i < segSize; i++) {
+				const ELFIO::segment* seg = reader.segments[i];
+				if (seg->get_type() == PT_LOAD && (seg->get_flags() & PF_X))
+					NativeShim::PatchModule((uint32_t)seg->get_virtual_address(),
+						(uint32_t)seg->get_file_size());
 			}
 
 			_entry = reader.get_entry();

@@ -7,6 +7,7 @@
 // Drop this file into your project and adapt small bits if your MemoryManager/MemoryBlock
 // API names differ (notes are included where adaptation may be required).
 #include "common.h"
+#include "NativeShim.h"
 #include "MemoryManager.h"
 #include "PELoader.h"
 #include "PeFormat.h"
@@ -427,6 +428,8 @@ static ErrorCode MapPEIntoMemory(const std::vector<uint8_t>& fileBuf, const std:
     // resolve imports
     ErrorCode impErr = ResolveImports(outImg, fileBuf, loaded, systemDir);
     if (impErr != ERROR_OK) { for (auto& b : outImg.blocks) sMemoryManager->StaticFree(b.vaddr); outImg.blocks.clear(); return impErr; }
+    for (auto& b : outImg.blocks)
+        NativeShim::PatchModule(b.vaddr, b.size);
     printf("PE loader: Loaded '%s' into memory...\n", path.c_str());
     g_loadedPEImages[filename] = std::make_shared<PEImage>(outImg);
     return ERROR_OK;

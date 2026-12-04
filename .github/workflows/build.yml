@@ -25,6 +25,37 @@ jobs:
           SDL_VIDEODRIVER=dummy timeout 10 ../build/PrimU | tee out.txt || true
           grep -q "Loaded .* SVC names" out.txt
 
+  linux-armhf:
+    # Cross-compiled ARM32 build; its default backend runs the firmware
+    # natively. The smoke test runs it under qemu-user.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cross toolchain and armhf libraries
+        run: |
+          sudo dpkg --add-architecture armhf
+          sudo sed -i '/^Types: deb/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
+          printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates\nComponents: main universe\nArchitectures: armhf\n' | sudo tee /etc/apt/sources.list.d/armhf.sources
+          sudo apt-get update
+          sudo apt-get install -y ninja-build g++-arm-linux-gnueabihf qemu-user \
+            libsdl2-dev:armhf libcapstone-dev:armhf libunicorn-dev:armhf
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=cmake/armhf-linux.cmake
+      - name: Build
+        run: cmake --build build
+      - name: Smoke test (qemu-arm, no firmware, headless)
+        run: |
+          mkdir -p smoke && cd smoke
+          cp ../build/syscalls_sdk.json .
+          SDL_VIDEODRIVER=dummy timeout 20 qemu-arm -L /usr/arm-linux-gnueabihf ../build/PrimU | tee out.txt || true
+          grep -q "Loaded .* SVC names" out.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PrimU-linux-armhf
+          path: |
+            build/PrimU
+            build/syscalls_sdk.json
+
   windows:
     runs-on: windows-2022
     env:

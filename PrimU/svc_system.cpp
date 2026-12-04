@@ -1692,8 +1692,7 @@ static uint32_t ExecuteProgramInternal(VirtPtr progVp, uint32_t arg1,
   uint32_t exitCode = 0;
   if (entryVa != 0) {
     auto *worker = new Thread(0, 0, THREAD_PRIORITY_NORMAL, 0x10000, true);
-    worker->ExecuteCustomCode(entryVa, imageBase, arg1, arg2, arg3);
-    uc_reg_read(worker->engine(), UC_ARM_REG_R0, &exitCode);
+    exitCode = worker->ExecuteCustomCode(entryVa, imageBase, arg1, arg2, arg3);
     delete worker;
   }
 

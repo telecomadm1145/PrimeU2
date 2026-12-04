@@ -1,5 +1,6 @@
 // svc_filesystem.cpp — 文件 I/O、目录、查找、INI、路径 handler
 #include "svc_common.h"
+#include "SvcDispatcher.h"
 
 #include <chrono>
 #include <ctime>
@@ -1146,12 +1147,7 @@ uint32_t _getdisknum(SystemServiceArguments *args) {
 //  POSIX 低级文件 I/O (SDKLIB 0x102D1..0x102E3)
 // ================================================================
 
-static void write_r1_high32(uint32_t hi) {
-  Thread *cur = sThreadHandler->GetCurrentThread();
-  if (uc_engine *uc = cur ? cur->engine() : sExecutor->GetUcInstance()) {
-    uc_reg_write(uc, UC_ARM_REG_R1, &hi);
-  }
-}
+static void write_r1_high32(uint32_t hi) { SvcDispatcher::SetReturnHigh(hi); }
 
 uint32_t mount_file_disk(SystemServiceArguments *args) {
   uint32_t *info = args->r0 ? __GET(uint32_t *, args->r0) : nullptr;

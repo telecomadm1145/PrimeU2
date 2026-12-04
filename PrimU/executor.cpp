@@ -10,6 +10,7 @@
 #include "ThreadHandler.h"
 #include "TimerController.h"
 #include "Perf.h"
+#include "NativeShim.h"
 #include "executable.h"
 #include "memory.h"
 
@@ -76,9 +77,14 @@ void Executor::Execute() {
       gdbPort = (uint16_t)std::atoi(envPort);
       enableGdb = true;
     }
-    if (enableGdb) {
+    if (enableGdb && !NativeShim::Enabled()) {
       sGdbStub->Start(gdbPort);
     }
+  }
+  if (NativeShim::Enabled()) {
+    printf("[NATIVE] Running guest code natively (PRIMU_BACKEND=unicorn to "
+           "use the emulator).\n");
+    sTimerController->RegisterHook(nullptr);
   }
 
   perf::Init();

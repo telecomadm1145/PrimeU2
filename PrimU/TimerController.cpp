@@ -1,6 +1,7 @@
 #include "TimerController.h"
 #include "InterruptController.h"
 #include "MemoryManager.h"
+#include "NativeShim.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -27,14 +28,15 @@ void TimerController::RegisterHook(uc_engine* uc) {
 		if (!_modeChosen) {
 			_modeChosen = true;
 			const char* env = std::getenv("PRIMU_TIMER_POLL");
-			if (env && env[0] && env[0] != '0') {
+			// The native backend has no MMIO hooks, so it always polls.
+			if (NativeShim::Enabled() || (env && env[0] && env[0] != '0')) {
 				printf("[TIMER] TCON polling enabled (no MMIO write hook)\n");
 				_polling.store(true);
 				_pollThread = std::thread(&TimerController::PollThreadFunc, this);
 			}
 		}
 	}
-	if (_polling.load())
+	if (_polling.load() || !uc)
 		return;
 	uc_hook h;
 	uc_hook_add(uc, &h, UC_HOOK_MEM_WRITE, (void*)timer_mmio_write, nullptr,

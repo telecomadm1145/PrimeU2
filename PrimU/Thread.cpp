@@ -3,6 +3,7 @@
 #include "MemoryManager.h"
 #include "ThreadHandler.h"
 #include "Perf.h"
+#include "NativeShim.h"
 
 int Thread::GenerateUniqueId() {
   static std::atomic<int> currentInt = -1;
@@ -17,11 +18,16 @@ Thread::Thread(VirtPtr start, uint32_t arg, uint8_t priority, size_t stackSize,
   if (stackSize != 0)
     _stackSize = stackSize;
 
+  // Natively, HLE handlers run on the guest stack, so give it room.
+  if (NativeShim::Enabled() && _stackSize < 0x80000)
+    _stackSize = 0x80000;
   sMemoryManager->DyanmicAlloc(&_stackAddr, _stackSize);
   _startSp = sMemoryManager->GetAllocSize(_stackAddr) + _stackAddr;
   printf("Thread [%i] -> %08X stack starts at %08X and ends at %08X\n", _id,
          start, _startSp, _stackAddr);
 
+  if (NativeShim::Enabled())
+    return;
   // Initialize the thread's own Unicorn engine instance
   uc_err err = uc_open(UC_ARCH_ARM, UC_MODE_THUMB, &_uc);
   if (err != UC_ERR_OK) {
@@ -49,6 +55,10 @@ Thread::~Thread() {
 }
 
 void Thread::Kick() {
+  if (NativeShim::Enabled()) {
+    NativeShim::Kick(this);
+    return;
+  }
   if (!_uc)
     return;
   // From inside this thread's own hook (e.g. an SVC suspending itself) the
@@ -224,9 +234,39 @@ uint32_t Thread::GetLastError() const {
   return _lastError.load(std::memory_order_acquire);
 }
 
+bool Thread::WaitWhileSuspended() {
+  std::unique_lock<std::mutex> lk(_stateMutex);
+  _stateCv.wait(lk, [this] { return !_suspended || _terminated; });
+  return !_terminated;
+}
+
+void Thread::NativeThreadProc() {
+  if (!WaitWhileSuspended()) {
+    currentThread = nullptr;
+    return;
+  }
+  bool aborted = false;
+  uint32_t r0 = NativeShim::CallGuest(_startPc, _startSp, _startArg, 0, 0, 0,
+                                      &aborted);
+  if (!aborted)
+    Terminate(static_cast<int32_t>(r0));
+  {
+    std::lock_guard<std::mutex> lk(_stateMutex);
+    _terminated = true;
+    _suspended = false;
+  }
+  _stateCv.notify_all();
+  currentThread = nullptr;
+  printf("Emulated Thread %d exited.\n", _id);
+}
+
 void Thread::ThreadProc() {
   printf("Starting native thread for emulated Thread %d\n", _id);
   currentThread = this;
+  if (NativeShim::Enabled()) {
+    NativeThreadProc();
+    return;
+  }
   if (!MapSharedMemoryToLocalEngine()) {
     printf("Thread %d shutting down due to memory mapping failure.\n", _id);
     {
@@ -395,11 +435,15 @@ void Thread::Sleep(uint32_t time) {
   }
 }
 
-void Thread::ExecuteCustomCode(VirtPtr pc, Arg a, Arg b, Arg c, Arg d) {
+uint32_t Thread::ExecuteCustomCode(VirtPtr pc, Arg a, Arg b, Arg c, Arg d) {
+  if (NativeShim::Enabled()) {
+    return NativeShim::CallGuest(pc, _startSp, a.value_or(0), b.value_or(0),
+                                 c.value_or(0), d.value_or(0));
+  }
   if (!inited) {
     if (!MapSharedMemoryToLocalEngine()) {
       printf("Thread %d shutting down due to memory mapping failure.\n", _id);
-      return;
+      return 0;
     }
     sExecutor->RegisterHooksForEngine(_uc);
     inited = true;
@@ -475,4 +519,7 @@ void Thread::ExecuteCustomCode(VirtPtr pc, Arg a, Arg b, Arg c, Arg d) {
       break;
     }
   }
+  uint32_t r0 = 0;
+  uc_reg_read(_uc, UC_ARM_REG_R0, &r0);
+  return r0;
 }
